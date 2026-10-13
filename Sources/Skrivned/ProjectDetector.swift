@@ -5,6 +5,7 @@ enum DictationTarget: String, Codable {
     case aiApp = "ai_app"
     case aiCLI = "ai_cli"
     case general = "general"
+    case file = "file"
 }
 
 struct ProjectMapping: Codable {
@@ -23,6 +24,8 @@ struct ProjectDetector {
 
     private static let aiBundleIds: Set<String> = [
         "com.anthropic.claudefordesktop",
+        // OpenAI ships Codex inside ChatGPT.app; the identifier is the Codex one.
+        "com.openai.codex",
     ]
 
     private static let terminalBundleIds: Set<String> = [
@@ -34,7 +37,7 @@ struct ProjectDetector {
         "io.alacritty",
     ]
 
-    private static let aiCLIPatterns = ["claude code", "codex"]
+    private static let aiCLIPatterns = ["claude", "codex"]
 
     static func detectDictationTarget() -> DictationTarget {
         guard let bundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else {

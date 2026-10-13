@@ -35,7 +35,7 @@ class TextCleaner {
         let userMessage = "Clean this dictation:\n\n\(text)"
 
         let requestBody: [String: Any] = [
-            "model": "gemini-2.0-flash-lite",
+            "model": "gemini-2.5-flash-lite",
             "contents": [
                 ["role": "user", "parts": [["text": userMessage]]]
             ],
@@ -54,7 +54,7 @@ class TextCleaner {
             return
         }
 
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-lite:generateContent?key=\(apiKey)"
+        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=\(apiKey)"
         guard let url = URL(string: urlString) else {
             Log.error("TextCleaner: invalid URL")
             completion(text)

@@ -6,7 +6,13 @@ struct HotkeyBinding {
     let requiredModifiers: UInt64
     let onKeyDown: () -> Void
     let onKeyUp: () -> Void
+    /// When set, the key passes through untouched unless this returns true,
+    /// so ordinary shortcuts like ⌘F can be borrowed only while dictating.
+    let isActive: (() -> Bool)?
+    /// Require exactly these modifiers, so ⌘⇧F still reaches the app.
+    let exactModifiers: Bool
     var modifierPressed: Bool = false
+    var swallowedKeyDown: Bool = false
 }
 
 class HotkeyManager {
@@ -14,12 +20,23 @@ class HotkeyManager {
     private var runLoopSource: CFRunLoopSource?
     private var bindings: [UInt16: HotkeyBinding] = [:]
 
-    func addBinding(keyCode: UInt16, modifiers: UInt64 = 0, onKeyDown: @escaping () -> Void, onKeyUp: @escaping () -> Void) {
+    private static let modifierMask: UInt64 = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)
+
+    func addBinding(
+        keyCode: UInt16,
+        modifiers: UInt64 = 0,
+        exactModifiers: Bool = false,
+        isActive: (() -> Bool)? = nil,
+        onKeyDown: @escaping () -> Void,
+        onKeyUp: @escaping () -> Void
+    ) {
         bindings[keyCode] = HotkeyBinding(
             keyCode: keyCode,
             requiredModifiers: modifiers,
             onKeyDown: onKeyDown,
-            onKeyUp: onKeyUp
+            onKeyUp: onKeyUp,
+            isActive: isActive,
+            exactModifiers: exactModifiers
         )
     }
 
@@ -77,13 +94,6 @@ class HotkeyManager {
 
         let eventKeyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
 
-        // Debug: log ALL keyDown events to diagnose which codes arrive
-        if type == .keyDown {
-            let mods = String(UInt64(event.flags.rawValue) & 0x00FF0000, radix: 16)
-            Log.info("AnyKey: keyDown code=\(eventKeyCode) mods=0x\(mods)")
-        }
-
-
         guard bindings[eventKeyCode] != nil else {
             return Unmanaged.passUnretained(event)
         }
@@ -92,12 +102,11 @@ class HotkeyManager {
             guard type == .flagsChanged else { return Unmanaged.passUnretained(event) }
 
             let flags = event.flags.rawValue
-            Log.info("Hotkey[\(eventKeyCode)] flagsChanged: modifierPressed=\(bindings[eventKeyCode]!.modifierPressed) flags=\(String(flags, radix: 16))")
 
             if bindings[eventKeyCode]!.modifierPressed {
                 bindings[eventKeyCode]!.modifierPressed = false
-                Log.info("Hotkey[\(eventKeyCode)] → keyUp")
-                bindings[eventKeyCode]!.onKeyUp()
+                let handler = bindings[eventKeyCode]!.onKeyUp
+                DispatchQueue.main.async { handler() }
             } else {
                 if bindings[eventKeyCode]!.requiredModifiers != 0 {
                     let currentMods = UInt64(flags) & 0x00FF0000
@@ -106,10 +115,12 @@ class HotkeyManager {
                     }
                 }
                 bindings[eventKeyCode]!.modifierPressed = true
-                Log.info("Hotkey[\(eventKeyCode)] → keyDown")
-                bindings[eventKeyCode]!.onKeyDown()
+                let handler = bindings[eventKeyCode]!.onKeyDown
+                DispatchQueue.main.async { handler() }
             }
             return nil
+        } else if bindings[eventKeyCode]!.isActive != nil || bindings[eventKeyCode]!.exactModifiers {
+            return handleConditionalKey(eventKeyCode, type: type, event: event)
         } else {
             if bindings[eventKeyCode]!.requiredModifiers != 0 {
                 let currentMods = UInt64(event.flags.rawValue) & 0x00FF0000
@@ -118,14 +129,46 @@ class HotkeyManager {
                 }
             }
             if type == .keyDown {
-                Log.info("Hotkey[\(eventKeyCode)] → keyDown (mods=0x\(String(UInt64(event.flags.rawValue) & 0x00FF0000, radix: 16)))")
-                bindings[eventKeyCode]!.onKeyDown()
+                let handler = bindings[eventKeyCode]!.onKeyDown
+                DispatchQueue.main.async { handler() }
             } else if type == .keyUp {
-                Log.info("Hotkey[\(eventKeyCode)] → keyUp")
-                bindings[eventKeyCode]!.onKeyUp()
+                let handler = bindings[eventKeyCode]!.onKeyUp
+                DispatchQueue.main.async { handler() }
             }
             return nil
         }
+    }
+
+    /// The tap callback runs on the main run loop, so `isActive` can read
+    /// main-thread state directly.
+    private func handleConditionalKey(_ keyCode: UInt16, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        let binding = bindings[keyCode]!
+
+        if type == .keyUp {
+            // Swallow the keyUp only if its keyDown was ours; otherwise the
+            // app would see a keyUp with no matching keyDown, or miss one.
+            guard binding.swallowedKeyDown else { return Unmanaged.passUnretained(event) }
+            bindings[keyCode]!.swallowedKeyDown = false
+            let handler = binding.onKeyUp
+            DispatchQueue.main.async { handler() }
+            return nil
+        }
+        guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+
+        let currentMods = UInt64(event.flags.rawValue) & HotkeyManager.modifierMask
+        let modsMatch = binding.exactModifiers
+            ? currentMods == binding.requiredModifiers
+            : currentMods & binding.requiredModifiers == binding.requiredModifiers
+        guard modsMatch, binding.isActive?() ?? true else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        bindings[keyCode]!.swallowedKeyDown = true
+        if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            let handler = binding.onKeyDown
+            DispatchQueue.main.async { handler() }
+        }
+        return nil
     }
 
     private func isModifierOnlyKey(_ code: UInt16) -> Bool {

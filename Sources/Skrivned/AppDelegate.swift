@@ -10,13 +10,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     var config: Config!
     var vocabulary: VocabularyData!
     var floatingIndicator: FloatingIndicator!
+    private var disabledWatcher: DisabledStateWatcher?
 
     private var isDictating = false
     private var isReady = false
+    /// Bumped by every start/stop. Target detection runs async and can take
+    /// seconds; connecting on a superseded generation would strand a live
+    /// socket on a dead session and block the next one from opening.
+    private var sessionGeneration = 0
     private var textAccumulator = ""
     private var activeProject: String?
     private var activeTarget: DictationTarget = .general
     private var insertionCancelled = false
+    /// True from audio start until the stop tap; gates the file hotkey so it
+    /// is only intercepted while you are actually speaking.
+    private var isCapturing = false
+    private var deliverToFile = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("App launching")
@@ -88,15 +97,49 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             onKeyDown: { [weak self] in self?.handleHotkeyDown() },
             onKeyUp: { }
         )
+        let fileHotkey = config.fileHotkey ?? Config.defaultFileHotkey
+        manager.addBinding(
+            keyCode: fileHotkey.keyCode,
+            modifiers: fileHotkey.modifierFlags,
+            exactModifiers: true,
+            isActive: { [weak self] in self?.isCapturing ?? false },
+            onKeyDown: { [weak self] in self?.toggleFileDelivery() },
+            onKeyUp: { }
+        )
         manager.start()
         hotkeyManager = manager
 
         isReady = true
-        statusBar.state = .idle
-        statusBar.buildMenu()
+        applyDisabledState()
+
+        if disabledWatcher == nil {
+            let watcher = DisabledStateWatcher { [weak self] in self?.applyDisabledState() }
+            watcher.start()
+            disabledWatcher = watcher
+        }
 
         let desc = KeyCodes.describe(keyCode: config.hotkey.keyCode, modifiers: config.hotkey.modifiers)
         Log.info("Ready — \(desc) to dictate")
+    }
+
+    private func applyDisabledState() {
+        let disabled = AppState.isDisabled
+        if disabled && isDictating {
+            Log.info("Disabled while dictating — abandoning session")
+            abandonSession()
+        }
+        statusBar.state = disabled ? .disabled : .idle
+        statusBar.buildMenu()
+        Log.info("State: \(disabled ? "disabled" : "enabled")")
+    }
+
+    @objc func toggleDisabled() {
+        if AppState.isDisabled {
+            AppState.enable()
+        } else {
+            AppState.disable()
+        }
+        applyDisabledState()
     }
 
     func reloadConfig() {
@@ -130,6 +173,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     private func handleHotkeyDown() {
         guard isReady else { return }
 
+        if AppState.isDisabled {
+            Log.info("Hotkey DOWN — ignored (skrivned disabled)")
+            return
+        }
+
         Log.info("Hotkey DOWN — isDictating=\(isDictating)")
 
         if isDictating {
@@ -138,6 +186,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             isDictating = true
             startSession()
         }
+    }
+
+    private func toggleFileDelivery() {
+        guard isCapturing else { return }
+        deliverToFile.toggle()
+        floatingIndicator.changeColor(deliverToFile ? .systemPurple : .systemBlue)
+        Log.info("Deliver to file: \(deliverToFile)")
     }
 
     // MARK: - Session management
@@ -157,8 +212,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             return
         }
 
+        sessionGeneration += 1
+        let generation = sessionGeneration
+
         textAccumulator = ""
         insertionCancelled = false
+        isCapturing = true
+        deliverToFile = false
         statusBar.state = .listening
         floatingIndicator.show(color: .systemBlue)
 
@@ -167,97 +227,140 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             guard let self = self else { return }
 
             let target = ProjectDetector.detectDictationTarget()
-            self.activeTarget = target
-
             let project = ProjectDetector.detectProject()
-            self.activeProject = project
+            let terms = self.vocabulary.sonioxTerms(project: project)
 
-            if let proj = project {
-                Log.info("Detected project: \(proj)")
+            DispatchQueue.main.async {
+                guard generation == self.sessionGeneration else {
+                    Log.info("Session START skipped — session \(generation) already ended")
+                    return
+                }
+
+                self.activeTarget = target
+                self.activeProject = project
+
+                if let proj = project {
+                    Log.info("Detected project: \(proj)")
+                }
+                Log.info("Dictation target: \(target.rawValue)")
+                Log.info("Session START (\(terms.count) terms)")
+                self.transcriber.connect(terms: terms)
             }
-            Log.info("Dictation target: \(target.rawValue)")
-
-            let terms = self.vocabulary.sonioxTerms(project: self.activeProject)
-            Log.info("Session START (\(terms.count) terms)")
-            self.transcriber.connect(terms: terms)
         }
     }
 
     private func finishSession() {
         Log.info("Session STOP — accumulated \(textAccumulator.count) chars")
+        sessionGeneration += 1
         audioStreamer.stop()
+        isCapturing = false
+        let toFile = deliverToFile
 
-        floatingIndicator.showProcessing()
-        statusBar.state = .cleaning
+        let willClean = textCleaner != nil && (toFile || (activeTarget != .aiApp && activeTarget != .aiCLI))
+        if willClean {
+            floatingIndicator.showProcessing()
+            statusBar.state = .cleaning
+        }
 
         transcriber.finalize { [weak self] in
-            self?.transcriber.disconnect()
+            // Back to main so the read of textAccumulator is ordered after any
+            // final-token deltas the transcriber has already dispatched there.
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.transcriber.disconnect()
 
+                let rawText = self.textAccumulator
+                self.textAccumulator = ""
+                self.isDictating = false
+
+                guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    Log.info("Nothing to insert")
+                    self.floatingIndicator.hide()
+                    self.statusBar.state = .idle
+                    return
+                }
+
+                let allTerms = self.vocabulary.allTerms(project: self.activeProject)
+                let project = self.activeProject
+                let startTarget = self.activeTarget
+
+                DispatchQueue.global(qos: .userInitiated).async {
+                    self.deliver(rawText: rawText, project: project, allTerms: allTerms, startTarget: startTarget, toFile: toFile)
+                }
+            }
+        }
+    }
+
+    /// Re-detect, clean and type out the finished dictation. Runs off the main
+    /// thread — target detection can take seconds.
+    private func deliver(rawText: String, project: String?, allTerms: [String], startTarget: DictationTarget, toFile: Bool) {
+        // Re-detect at insert time: the start-of-session title check can miss
+        // (a command was running, focus hadn't settled), which leaves long
+        // dictations with Soniox segment newlines submitting mid-stream. Trust
+        // an AI classification from either detection point.
+        let target: DictationTarget
+        if toFile {
+            target = .file
+        } else if startTarget == .aiApp || startTarget == .aiCLI {
+            target = startTarget
+        } else {
+            target = ProjectDetector.detectDictationTarget()
+        }
+        DispatchQueue.main.async { self.activeTarget = target }
+
+        let skipCleaning = target == .aiApp || target == .aiCLI
+        let useShiftReturn = skipCleaning
+
+        let finishInsert: (String, String) -> Void = { [weak self] textToInsert, reason in
             guard let self = self else { return }
-            let rawText = self.textAccumulator
-            self.textAccumulator = ""
-            self.isDictating = false
-
-            guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                Log.info("Nothing to insert")
+            if self.insertionCancelled {
                 DispatchQueue.main.async {
                     self.floatingIndicator.hide()
                     self.statusBar.state = .idle
                 }
                 return
             }
-
-            let allTerms = self.vocabulary.allTerms(project: self.activeProject)
-            let project = self.activeProject
-            let target = self.activeTarget
-            let skipCleaning = target == .aiApp || target == .aiCLI
-
-            if let cleaner = self.textCleaner, !skipCleaning {
-                cleaner.clean(text: rawText, vocabulary: allTerms) { [weak self] cleaned in
-                    guard let self = self else { return }
-                    if self.insertionCancelled {
-                        DispatchQueue.main.async {
-                            self.floatingIndicator.hide()
-                            self.statusBar.state = .idle
-                        }
-                        return
-                    }
-                    DictationLog.record(raw: rawText, cleaned: cleaned, project: project, target: target)
-                    self.inserter.insert(text: cleaned)
+            DictationLog.record(raw: rawText, cleaned: textToInsert, project: project, target: target)
+            if toFile {
+                if let url = DictationFile.save(textToInsert) {
+                    Log.info("Saved dictation to \(url.path), path copied")
+                } else {
+                    // Keep the words even if the file write failed.
                     DispatchQueue.main.async {
-                        self.floatingIndicator.hide()
-                        self.statusBar.state = .idle
-                        Log.info("Cleaned text inserted, idle")
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(textToInsert, forType: .string)
                     }
                 }
             } else {
-                if self.insertionCancelled {
-                    DispatchQueue.main.async {
-                        self.floatingIndicator.hide()
-                        self.statusBar.state = .idle
-                    }
-                    return
-                }
-                let reason = skipCleaning ? "AI target: \(target.rawValue)" : "no Gemini key"
-                DictationLog.record(raw: rawText, cleaned: rawText, project: project, target: target)
-                self.inserter.insert(text: rawText)
-                DispatchQueue.main.async {
-                    self.floatingIndicator.hide()
-                    self.statusBar.state = .idle
-                    Log.info("Raw text inserted (\(reason)), idle")
-                }
+                self.inserter.insert(text: textToInsert, useShiftReturn: useShiftReturn)
             }
+            DispatchQueue.main.async {
+                self.floatingIndicator.hide()
+                self.statusBar.state = .idle
+                Log.info("\(reason), idle")
+            }
+        }
+
+        if let cleaner = textCleaner, !skipCleaning {
+            cleaner.clean(text: rawText, vocabulary: allTerms) { cleaned in
+                finishInsert(cleaned, "Cleaned text inserted")
+            }
+        } else {
+            let reason = skipCleaning ? "AI target: \(target.rawValue)" : "no Gemini key"
+            finishInsert(rawText, "Raw text inserted (\(reason))")
         }
     }
 
     func abandonSession() {
         Log.info("Session ABANDONED — accumulated \(textAccumulator.count) chars")
+        sessionGeneration += 1
         audioStreamer.stop()
         transcriber?.disconnect()
 
         let rawText = textAccumulator
         textAccumulator = ""
         isDictating = false
+        isCapturing = false
         insertionCancelled = true
 
         if !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

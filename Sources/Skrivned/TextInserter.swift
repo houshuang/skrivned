@@ -4,19 +4,19 @@ import Foundation
 class TextInserter {
     private let queue = DispatchQueue(label: "skrivned.inserter", qos: .userInteractive)
 
-    func insert(text: String) {
+    func insert(text: String, useShiftReturn: Bool = false) {
         queue.async { [self] in
-            self.doInsert(text: text)
+            self.doInsert(text: text, useShiftReturn: useShiftReturn)
         }
     }
 
-    private func doInsert(text: String) {
+    private func doInsert(text: String, useShiftReturn: Bool) {
         guard let source = CGEventSource(stateID: .hidSystemState) else { return }
 
         let lines = text.components(separatedBy: "\n")
         for (lineIndex, line) in lines.enumerated() {
             if lineIndex > 0 {
-                postReturnKey(source: source)
+                postReturnKey(source: source, withShift: useShiftReturn)
                 usleep(2000)
             }
             insertLine(line, source: source)
@@ -55,11 +55,12 @@ class TextInserter {
         }
     }
 
-    private func postReturnKey(source: CGEventSource) {
+    private func postReturnKey(source: CGEventSource, withShift: Bool) {
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 36, keyDown: false) else { return }
-        keyDown.flags = []
-        keyUp.flags = []
+        let flags: CGEventFlags = withShift ? .maskShift : []
+        keyDown.flags = flags
+        keyUp.flags = flags
         keyDown.post(tap: .cghidEventTap)
         keyUp.post(tap: .cghidEventTap)
     }

@@ -10,6 +10,7 @@ class StatusBarController: NSObject {
         case listening
         case cleaning
         case error
+        case disabled
     }
 
     var state: State = .idle {
@@ -44,10 +45,18 @@ class StatusBarController: NSObject {
         case .listening: stateText = "Listening..."
         case .cleaning: stateText = "Cleaning text..."
         case .error: stateText = "Error — check ~/.config/skrivned/skrivned.log"
+        case .disabled: stateText = "Disabled (hotkey ignored)"
         }
         let stateItem = NSMenuItem(title: stateText, action: nil, keyEquivalent: "")
         stateItem.isEnabled = false
         menu.addItem(stateItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let toggleTitle = AppState.isDisabled ? "Enable Skrivned" : "Disable Skrivned"
+        let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(toggleDisabled), keyEquivalent: "d")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -92,6 +101,11 @@ class StatusBarController: NSObject {
     @objc private func reloadConfiguration() {
         guard let delegate = NSApplication.shared.delegate as? AppDelegate else { return }
         delegate.reloadConfig()
+    }
+
+    @objc private func toggleDisabled() {
+        guard let delegate = NSApplication.shared.delegate as? AppDelegate else { return }
+        delegate.toggleDisabled()
     }
 
     @objc private func openConfiguration() {
@@ -142,6 +156,8 @@ class StatusBarController: NSObject {
             setIcon(StatusBarController.drawStatusIcon(color: .systemBlue, letter: "⋯"))
         case .error:
             setIcon(StatusBarController.drawStatusIcon(color: .systemYellow, letter: "!"))
+        case .disabled:
+            setIcon(StatusBarController.drawStatusIcon(color: NSColor.systemGray.withAlphaComponent(0.5), letter: "S"))
         }
         buildMenu()
     }

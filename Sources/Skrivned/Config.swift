@@ -3,6 +3,11 @@ import Foundation
 struct Config: Codable {
     var hotkey: HotkeyConfig
     var languageHints: [String]
+    /// Pressed during a dictation to save it to a file instead of typing it.
+    /// Only intercepted while dictating. Defaults to ⌘F when absent.
+    var fileHotkey: HotkeyConfig?
+
+    static let defaultFileHotkey = HotkeyConfig(keyCode: 3, modifiers: ["cmd"])
 
     static let defaultConfig = Config(
         hotkey: HotkeyConfig(keyCode: 61, modifiers: []),     // Right Option

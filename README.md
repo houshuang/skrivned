@@ -42,15 +42,26 @@ If no Gemini key is configured, raw transcription is inserted directly without p
 
 ## Setup
 
-### 1. Build and install
+First, create a self-signed code-signing certificate (one time). This makes the
+binary's signature identity stable across rebuilds so the macOS Accessibility
+grant persists — without it, every rebuild changes the binary's `cdhash` and
+macOS re-prompts for Accessibility:
+
+1. Open **Keychain Access** → menu **Certificate Assistant → Create a Certificate…**
+2. Name: `Skrivned Dev` · Identity Type: **Self Signed Root** · Certificate Type: **Code Signing**
+
+Then build and install:
 
 ```bash
 git clone https://github.com/houshuang/skrivned.git
 cd skrivned
-swift build -c release
-cp .build/release/skrivned ~/.local/bin/
-codesign -s - ~/.local/bin/skrivned
+./build.sh
 ```
+
+`build.sh` builds release, copies the binary to `~/.local/bin/`, and signs it
+with the `Skrivned Dev` certificate. The resulting designated requirement is
+`identifier "com.skrivned.agent" and certificate leaf = <cert hash>` rather than
+a per-build `cdhash`, so the Accessibility permission survives future rebuilds.
 
 Or build in debug mode for development:
 
@@ -79,11 +90,15 @@ On first launch, skrivned will prompt for two macOS permissions:
 - **Accessibility** — required for keystroke injection (typing text into apps) and global hotkey capture. Grant in System Settings → Privacy & Security → Accessibility.
 - **Microphone** — required for audio capture.
 
+Because the binary is signed with the stable `Skrivned Dev` certificate (see step 1), you only need to grant Accessibility once — subsequent rebuilds keep the grant.
+
 ## Usage
 
 ```bash
 skrivned start              # Start the menubar daemon
 skrivned status             # Show current configuration
+skrivned disable            # Disable the hotkey (daemon keeps running)
+skrivned enable             # Re-enable the hotkey
 skrivned last               # Show last transcript (copies cleaned to clipboard)
 skrivned last --raw         # Show last transcript (copies raw to clipboard)
 skrivned log                # Open transcript log file
@@ -96,7 +111,7 @@ Running `skrivned` with no arguments also starts the daemon.
 
 Tap the hotkey (default: Right Option) to start dictating hands-free. Tap again to stop. Text is post-processed through Gemini and inserted into the focused app.
 
-**Auto-cancel on Command shortcuts** — If you press a Command+key shortcut (e.g. ⌘C, ⌘V) while recording, the session is automatically abandoned. This prevents accidental dictation when you meant to use a keyboard shortcut.
+**Save to file** — Press ⌘F while recording to send this dictation to a file instead of typing it (the panel dot turns purple; press again to switch back). When you stop, the cleaned text is written to `~/.config/skrivned/dictations/<timestamp>.md` and the file path is copied to the clipboard. ⌘F is only intercepted while recording; change it with `"fileHotkey": {"keyCode": 3, "modifiers": ["cmd"]}` in `config.json`.
 
 ### Floating preview panel
 
@@ -116,8 +131,18 @@ Skrivned runs as a menubar app with a colored "S" icon:
 - **Pulsing blue** — listening
 - **Blue ⋯** — post-processing via Gemini
 - **Yellow !** — error (check `~/.config/skrivned/skrivned.log`)
+- **Grey** — disabled (hotkey ignored, daemon still running)
 
-Right-click the menubar icon to reload configuration, open config files, edit vocabulary, copy the last transcript, or open the transcript log.
+Right-click the menubar icon to disable/enable the hotkey, reload configuration, open config files, edit vocabulary, copy the last transcript, or open the transcript log.
+
+### Disabling temporarily
+
+If you need to stop the hotkey from firing for a while (e.g. pair programming, sharing your screen) without quitting the daemon, use either:
+
+- Menu bar → **Disable Skrivned** (⌘D) — toggles back to **Enable Skrivned**.
+- `skrivned disable` / `skrivned enable` from any terminal.
+
+State is stored as a flag file at `~/.config/skrivned/disabled` and persists across restarts. The daemon watches the config directory, so changes from the CLI are reflected in the menu bar icon immediately.
 
 ### Transcript retrieval
 
@@ -261,6 +286,7 @@ The detected target is logged in `dictation_log.jsonl` so you can verify the beh
 | `~/.config/skrivned/projects.json` | Project path detection mappings |
 | `~/.config/skrivned/skrivned.log` | Runtime log (truncated on each launch) |
 | `~/.config/skrivned/dictation_log.jsonl` | Raw and cleaned text pairs for analysis |
+| `~/.config/skrivned/disabled` | Marker file — when present, the hotkey is ignored |
 
 ## Auto-start on login
 
@@ -282,7 +308,9 @@ cat > ~/Library/LaunchAgents/com.skrivned.agent.plist << 'EOF'
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <false/>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
 </dict>
 </plist>
 EOF
@@ -291,7 +319,24 @@ EOF
 Replace `/Users/YOU` with your home directory path, then load it:
 
 ```bash
-launchctl load ~/Library/LaunchAgents/com.skrivned.agent.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.skrivned.agent.plist
+launchctl kickstart -k gui/$(id -u)/com.skrivned.agent
+```
+
+With `KeepAlive=true`, launchd will keep the daemon running constantly — respawning it if it exits or is killed. Use `skrivned disable` / `skrivned enable` to temporarily silence the hotkey without stopping the daemon. To stop the daemon entirely:
+
+```bash
+launchctl bootout gui/$(id -u)/com.skrivned.agent
+```
+
+The plist deliberately omits `StandardOutPath` / `StandardErrorPath`. Skrivned writes its own log to `~/.config/skrivned/skrivned.log` and truncates it on every launch — redirecting launchd's stdout/stderr to a file as well would just produce a duplicate log that grows without bound. Leave those keys out; any startup output you actually want to inspect is visible via `log stream --process skrivned` or Console.app.
+
+After editing the plist, `launchctl` does not auto-reload it. Reapply changes with:
+
+```bash
+launchctl bootout gui/$(id -u)/com.skrivned.agent
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.skrivned.agent.plist
+launchctl kickstart -k gui/$(id -u)/com.skrivned.agent
 ```
 
 ## Architecture
@@ -300,6 +345,7 @@ launchctl load ~/Library/LaunchAgents/com.skrivned.agent.plist
 |------|---------------|
 | `main.swift` | CLI entry point, argument parsing |
 | `AppDelegate.swift` | Session orchestration, hotkey → record → transcribe → clean → insert flow |
+| `AppState.swift` | Disable/enable flag file + directory watcher for live UI updates |
 | `Config.swift` | Configuration and API key loading |
 | `Vocabulary.swift` | Global + project-specific vocabulary management |
 | `ProjectDetector.swift` | iTerm2 working directory detection + AI target detection (bundle ID, job name) |

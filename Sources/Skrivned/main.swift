@@ -15,6 +15,8 @@ func printUsage() {
     USAGE:
         skrivned start              Start the dictation daemon
         skrivned status             Show configuration
+        skrivned disable            Disable the hotkey (daemon keeps running)
+        skrivned enable             Re-enable the hotkey
         skrivned last               Show last transcript (copies cleaned to clipboard)
         skrivned last --raw         Show last transcript (copies raw to clipboard)
         skrivned log                Open transcript log
@@ -51,6 +53,17 @@ func cmdStatus() {
     print("Hotkey:     \(hotkeyDesc)")
     print("Languages:  \(config.languageHints.joined(separator: ", "))")
     print("API key:    \(hasKey ? "configured" : "MISSING — add to ~/.config/skrivned/.env")")
+    print("State:      \(AppState.isDisabled ? "disabled" : "enabled")")
+}
+
+func cmdDisable() {
+    AppState.disable()
+    print("skrivned disabled — hotkey will be ignored. Re-enable with: skrivned enable")
+}
+
+func cmdEnable() {
+    AppState.enable()
+    print("skrivned enabled — hotkey is active.")
 }
 
 func cmdLast(copyRaw: Bool = false) {
@@ -93,6 +106,10 @@ case "start":
     cmdStart()
 case "status":
     cmdStatus()
+case "disable":
+    cmdDisable()
+case "enable":
+    cmdEnable()
 case "last":
     let copyRaw = args.contains("--raw")
     cmdLast(copyRaw: copyRaw)
