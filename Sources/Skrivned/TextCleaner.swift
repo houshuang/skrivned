@@ -35,17 +35,11 @@ class TextCleaner {
         let userMessage = "Clean this dictation:\n\n\(text)"
 
         let requestBody: [String: Any] = [
-            "model": "gemini-2.5-flash-lite",
-            "contents": [
-                ["role": "user", "parts": [["text": userMessage]]]
-            ],
-            "systemInstruction": [
-                "parts": [["text": systemPrompt]]
-            ],
-            "generationConfig": [
-                "temperature": 0.1,
-                "maxOutputTokens": 4096,
-            ]
+            "model": "gpt-6-luna",
+            "instructions": systemPrompt,
+            "input": userMessage,
+            "reasoning": ["effort": "none"],
+            "max_output_tokens": 8192,
         ]
 
         guard let jsonData = try? JSONSerialization.data(withJSONObject: requestBody) else {
@@ -54,20 +48,16 @@ class TextCleaner {
             return
         }
 
-        let urlString = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=\(apiKey)"
-        guard let url = URL(string: urlString) else {
-            Log.error("TextCleaner: invalid URL")
-            completion(text)
-            return
-        }
+        let url = URL(string: "https://api.openai.com/v1/responses")!
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = jsonData
         request.timeoutInterval = 15
 
-        Log.info("TextCleaner: sending \(text.count) chars to Gemini Flash")
+        Log.info("TextCleaner: sending \(text.count) chars to gpt-6-luna")
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             if let error = error {
@@ -78,11 +68,10 @@ class TextCleaner {
 
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let candidates = json["candidates"] as? [[String: Any]],
-                  let first = candidates.first,
-                  let content = first["content"] as? [String: Any],
-                  let parts = content["parts"] as? [[String: Any]],
-                  let cleanedText = parts.first?["text"] as? String else {
+                  let output = json["output"] as? [[String: Any]],
+                  let message = output.first(where: { $0["type"] as? String == "message" }),
+                  let content = message["content"] as? [[String: Any]],
+                  let cleanedText = content.first(where: { $0["type"] as? String == "output_text" })?["text"] as? String else {
                 Log.error("TextCleaner: failed to parse response")
                 if let data = data, let raw = String(data: data, encoding: .utf8) {
                     Log.error("TextCleaner: raw response: \(raw.prefix(500))")

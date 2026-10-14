@@ -61,12 +61,12 @@ struct Config: Codable {
         return nil
     }
 
-    static func loadGeminiKey() -> String? {
+    static func loadOpenAIKey() -> String? {
         guard let contents = try? String(contentsOf: envFile, encoding: .utf8) else { return nil }
         for line in contents.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("GEMINI_KEY=") {
-                let value = String(trimmed.dropFirst("GEMINI_KEY=".count))
+            if trimmed.hasPrefix("OPENAI_API_KEY=") {
+                let value = String(trimmed.dropFirst("OPENAI_API_KEY=".count))
                 return value.isEmpty ? nil : value
             }
         }

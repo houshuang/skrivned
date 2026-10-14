@@ -2,7 +2,7 @@
 
 Voice-to-text for macOS. Tap a hotkey to start dictating hands-free, tap again to stop. Text is transcribed in real-time, optionally post-processed by an LLM to clean up filler words and grammar, then inserted into the focused app.
 
-Uses [Soniox](https://soniox.com) streaming speech-to-text with [Google Gemini](https://ai.google.dev/) for post-processing (filler word removal, grammar fixes, paragraph formatting, proper noun correction). When dictating into AI tools (Claude Code, Codex, Claude desktop app), post-processing is automatically skipped — these tools handle natural speech well, and skipping saves latency.
+Uses [Soniox](https://soniox.com) streaming speech-to-text with OpenAI `gpt-6-luna` for post-processing (filler word removal, grammar fixes, paragraph formatting, proper noun correction). When dictating into AI tools (Claude Code, Codex, Claude desktop app), post-processing is automatically skipped — these tools handle natural speech well, and skipping saves latency.
 
 ## How it works
 
@@ -16,7 +16,7 @@ Hotkey press → AudioStreamer (AVAudioEngine, 16kHz PCM)
              Detect dictation target (AI app? AI CLI? General?)
                     ↓
           ┌─── AI target ───┐     ┌─── General target ───┐
-          │  Skip cleaning   │     │  TextCleaner (Gemini) │
+          │  Skip cleaning   │     │  TextCleaner (Luna)   │
           └────────┬─────────┘     └──────────┬────────────┘
                    ↓                          ↓
              TextInserter (CGEventPost keystroke injection)
@@ -24,20 +24,20 @@ Hotkey press → AudioStreamer (AVAudioEngine, 16kHz PCM)
              Text appears in focused app
 ```
 
-Audio streams to Soniox in real-time over a WebSocket. A floating panel at the bottom of the screen shows the transcription as it happens — confirmed words in white, tentative words in gray. When you stop recording, the app detects whether the focused application is an AI tool (Claude Code, Codex, Claude desktop app). For AI targets, raw transcription is inserted directly — these tools handle natural speech including filler words. For everything else, text is sent through Gemini Flash to remove filler words, fix grammar, add paragraph breaks, and correct proper nouns. The cleaned text is then inserted into the focused app via macOS accessibility APIs (CGEvent keystroke simulation).
+Audio streams to Soniox in real-time over a WebSocket. A floating panel at the bottom of the screen shows the transcription as it happens — confirmed words in white, tentative words in gray. When you stop recording, the app detects whether the focused application is an AI tool (Claude Code, Codex, Claude desktop app). For AI targets, raw transcription is inserted directly — these tools handle natural speech including filler words. For everything else, text is sent through `gpt-6-luna` to remove filler words, fix grammar, add paragraph breaks, and correct proper nouns. The cleaned text is then inserted into the focused app via macOS accessibility APIs (CGEvent keystroke simulation).
 
 The audio engine is pre-warmed at launch so recording starts with minimal latency when you press the hotkey. Project detection and WebSocket connection happen in the background while audio is already being captured and buffered.
 
 Both raw and cleaned text are logged to `~/.config/skrivned/dictation_log.jsonl` for later analysis, along with the detected project and dictation target.
 
-If no Gemini key is configured, raw transcription is inserted directly without post-processing.
+If no OpenAI key is configured, raw transcription is inserted directly without post-processing.
 
 ## Requirements
 
 - macOS 13+
 - Swift 5.9+ (included with Xcode 15+)
 - [Soniox](https://soniox.com) API key (for speech-to-text)
-- [Google Gemini](https://ai.google.dev/) API key (recommended, for post-processing)
+- [OpenAI](https://platform.openai.com/) API key (recommended, for post-processing)
 - iTerm2 (optional, for automatic project detection)
 
 ## Setup
@@ -76,12 +76,12 @@ swift build
 mkdir -p ~/.config/skrivned
 cat > ~/.config/skrivned/.env << 'EOF'
 SONIOX_KEY=your_soniox_api_key_here
-GEMINI_KEY=your_gemini_api_key_here
+OPENAI_API_KEY=your_openai_api_key_here
 EOF
 ```
 
 - `SONIOX_KEY` — required. Get one at [soniox.com](https://soniox.com).
-- `GEMINI_KEY` — recommended. Enables LLM post-processing. Get one at [ai.google.dev](https://ai.google.dev/).
+- `OPENAI_API_KEY` — recommended. Enables LLM post-processing. Get one at [platform.openai.com](https://platform.openai.com/).
 
 ### 3. Grant permissions
 
@@ -109,9 +109,9 @@ Running `skrivned` with no arguments also starts the daemon.
 
 ### Dictation
 
-Tap the hotkey (default: Right Option) to start dictating hands-free. Tap again to stop. Text is post-processed through Gemini and inserted into the focused app.
+Tap the hotkey (default: Right Option) to start dictating hands-free. Tap again to stop. Text is post-processed through `gpt-6-luna` and inserted into the focused app.
 
-**Save to file** — Press ⌘F while recording to send this dictation to a file instead of typing it (the panel dot turns purple; press again to switch back). When you stop, the cleaned text is written to `~/.config/skrivned/dictations/<timestamp>.md` and the file path is copied to the clipboard. ⌘F is only intercepted while recording; change it with `"fileHotkey": {"keyCode": 3, "modifiers": ["cmd"]}` in `config.json`.
+**Save to file** — Press ⌘F while recording to send this dictation to a file instead of typing it (the panel dot turns purple; press again to switch back). When you stop, the raw transcript (no LLM cleanup) is written to `~/.config/skrivned/dictations/<timestamp>.md` and the file path is copied to the clipboard. ⌘F is only intercepted while recording; change it with `"fileHotkey": {"keyCode": 3, "modifiers": ["cmd"]}` in `config.json`.
 
 ### Floating preview panel
 
@@ -120,7 +120,7 @@ While recording, a dark translucent panel appears at the bottom of the screen:
 - **White text** — confirmed (final) words from Soniox
 - **Gray text** — tentative words that may still change
 - **Pulsing blue dot** — recording active
-- **"Processing..."** — text is being cleaned by Gemini (dot turns yellow)
+- **"Processing..."** — text is being cleaned by `gpt-6-luna` (dot turns yellow)
 - **× button** — click to cancel recording or processing (text is logged but not inserted)
 
 ### Menu bar
@@ -129,7 +129,7 @@ Skrivned runs as a menubar app with a colored "S" icon:
 
 - **Green** — idle, ready
 - **Pulsing blue** — listening
-- **Blue ⋯** — post-processing via Gemini
+- **Blue ⋯** — post-processing via `gpt-6-luna`
 - **Yellow !** — error (check `~/.config/skrivned/skrivned.log`)
 - **Grey** — disabled (hotkey ignored, daemon still running)
 
@@ -146,7 +146,7 @@ State is stored as a flag file at `~/.config/skrivned/disabled` and persists acr
 
 ### Transcript retrieval
 
-If a dictation session fails (e.g. cursor was in a non-editable field), or if Gemini over-cleaned your text, you can recover it:
+If a dictation session fails (e.g. cursor was in a non-editable field), or if the cleanup over-cleaned your text, you can recover it:
 
 ```bash
 skrivned last          # Print last transcript and copy cleaned version to clipboard
@@ -261,7 +261,7 @@ Project detection only works when iTerm2 is the frontmost application.
 
 ### Smart cleaning (AI target detection)
 
-When you dictate into AI tools, Gemini post-processing is automatically skipped. This saves 1–3 seconds of latency and avoids the risk of the cleaning step removing intentional content (e.g. code-switching between languages, modern slang like "vibe code").
+When you dictate into AI tools, LLM post-processing is automatically skipped. This saves 1–3 seconds of latency and avoids the risk of the cleaning step removing intentional content (e.g. code-switching between languages, modern slang like "vibe code").
 
 Detection works by checking the frontmost application at session start:
 
@@ -280,7 +280,7 @@ The detected target is logged in `dictation_log.jsonl` so you can verify the beh
 
 | File | Purpose |
 |------|---------|
-| `~/.config/skrivned/.env` | API keys (SONIOX_KEY, GEMINI_KEY) |
+| `~/.config/skrivned/.env` | API keys (SONIOX_KEY, OPENAI_API_KEY) |
 | `~/.config/skrivned/config.json` | Hotkeys and language settings |
 | `~/.config/skrivned/vocabulary.json` | Global and project-specific vocabulary |
 | `~/.config/skrivned/projects.json` | Project path detection mappings |
@@ -353,7 +353,7 @@ launchctl kickstart -k gui/$(id -u)/com.skrivned.agent
 | `AudioStreamer.swift` | Microphone capture via AVAudioEngine (16kHz mono PCM, pre-warmed, debounced auto-reset on sleep/wake and device changes) |
 | `SonioxTranscriber.swift` | WebSocket client for Soniox streaming STT |
 | `TextInserter.swift` | Text insertion via CGEvent keystroke simulation |
-| `TextCleaner.swift` | Gemini Flash API for filler removal, grammar, paragraph formatting, proper nouns |
+| `TextCleaner.swift` | OpenAI `gpt-6-luna` (Responses API) for filler removal, grammar, paragraph formatting, proper nouns |
 | `DictationLog.swift` | JSONL logging of raw/cleaned text pairs with project and target metadata |
 | `StatusBarController.swift` | Menubar icon, state display, and context menu |
 | `FloatingIndicator.swift` | Floating preview panel with live transcription and pulsing status dot |

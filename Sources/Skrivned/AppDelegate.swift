@@ -62,11 +62,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             self?.transcriber.sendAudio(data)
         }
 
-        if let geminiKey = Config.loadGeminiKey() {
-            textCleaner = TextCleaner(apiKey: geminiKey)
-            Log.info("Gemini key loaded — post-processing enabled")
+        if let openAIKey = Config.loadOpenAIKey() {
+            textCleaner = TextCleaner(apiKey: openAIKey)
+            Log.info("OpenAI key loaded — post-processing enabled")
         } else {
-            Log.info("No GEMINI_KEY in .env — will insert raw transcription")
+            Log.info("No OPENAI_API_KEY in .env — will insert raw transcription")
         }
 
         Permissions.ensureMicrophone()
@@ -160,8 +160,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             self?.transcriber.sendAudio(data)
         }
 
-        if let geminiKey = Config.loadGeminiKey() {
-            textCleaner = TextCleaner(apiKey: geminiKey)
+        if let openAIKey = Config.loadOpenAIKey() {
+            textCleaner = TextCleaner(apiKey: openAIKey)
         }
 
         startListening()
@@ -256,7 +256,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         isCapturing = false
         let toFile = deliverToFile
 
-        let willClean = textCleaner != nil && (toFile || (activeTarget != .aiApp && activeTarget != .aiCLI))
+        let willClean = textCleaner != nil && !toFile && activeTarget != .aiApp && activeTarget != .aiCLI
         if willClean {
             floatingIndicator.showProcessing()
             statusBar.state = .cleaning
@@ -308,8 +308,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         }
         DispatchQueue.main.async { self.activeTarget = target }
 
-        let skipCleaning = target == .aiApp || target == .aiCLI
-        let useShiftReturn = skipCleaning
+        // Saved files are handed to coding agents, which read raw dictation fine.
+        let skipCleaning = target == .aiApp || target == .aiCLI || target == .file
+        let useShiftReturn = target == .aiApp || target == .aiCLI
 
         let finishInsert: (String, String) -> Void = { [weak self] textToInsert, reason in
             guard let self = self else { return }
@@ -346,7 +347,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
                 finishInsert(cleaned, "Cleaned text inserted")
             }
         } else {
-            let reason = skipCleaning ? "AI target: \(target.rawValue)" : "no Gemini key"
+            let reason = skipCleaning ? "AI target: \(target.rawValue)" : "no OpenAI key"
             finishInsert(rawText, "Raw text inserted (\(reason))")
         }
     }
