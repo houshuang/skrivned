@@ -15,7 +15,13 @@ enum DictationFile {
 
     /// Writes the dictation to its own file and puts the path on the clipboard.
     static func save(_ text: String) -> URL? {
-        let url = directory.appendingPathComponent("\(nameFormatter.string(from: Date())).md")
+        let stem = nameFormatter.string(from: Date())
+        var url = directory.appendingPathComponent("\(stem).md")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = directory.appendingPathComponent("\(stem)-\(suffix).md")
+            suffix += 1
+        }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try (text + "\n").write(to: url, atomically: true, encoding: .utf8)

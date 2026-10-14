@@ -103,7 +103,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             modifiers: fileHotkey.modifierFlags,
             exactModifiers: true,
             isActive: { [weak self] in self?.isCapturing ?? false },
-            onKeyDown: { [weak self] in self?.toggleFileDelivery() },
+            onKeyDown: { [weak self] in self?.finishSessionToFile() },
             onKeyUp: { }
         )
         manager.start()
@@ -188,11 +188,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         }
     }
 
-    private func toggleFileDelivery() {
+    private func finishSessionToFile() {
         guard isCapturing else { return }
-        deliverToFile.toggle()
-        floatingIndicator.changeColor(deliverToFile ? .systemPurple : .systemBlue)
-        Log.info("Deliver to file: \(deliverToFile)")
+        deliverToFile = true
+        floatingIndicator.changeColor(.systemPurple)
+        Log.info("Save to file — stopping dictation")
+        finishSession()
     }
 
     // MARK: - Session management
@@ -325,12 +326,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             if toFile {
                 if let url = DictationFile.save(textToInsert) {
                     Log.info("Saved dictation to \(url.path), path copied")
+                    Notifier.show(title: "Dictation saved", message: "\(url.path) (path copied)")
                 } else {
                     // Keep the words even if the file write failed.
                     DispatchQueue.main.async {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(textToInsert, forType: .string)
                     }
+                    Notifier.show(title: "Could not save dictation", message: "The text was copied to the clipboard instead")
                 }
             } else {
                 self.inserter.insert(text: textToInsert, useShiftReturn: useShiftReturn)

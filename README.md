@@ -111,7 +111,7 @@ Running `skrivned` with no arguments also starts the daemon.
 
 Tap the hotkey (default: Right Option) to start dictating hands-free. Tap again to stop. Text is post-processed through `gpt-6-luna` and inserted into the focused app.
 
-**Save to file** — Press ⌘F while recording to send this dictation to a file instead of typing it (the panel dot turns purple; press again to switch back). When you stop, the raw transcript (no LLM cleanup) is written to `~/.config/skrivned/dictations/<timestamp>.md` and the file path is copied to the clipboard. ⌘F is only intercepted while recording; change it with `"fileHotkey": {"keyCode": 3, "modifiers": ["cmd"]}` in `config.json`.
+**Save to file** — Press ⌘F while recording to stop and save this dictation to a file instead of typing it. The raw transcript (no LLM cleanup) is written to a new `~/.config/skrivned/dictations/<timestamp>.md`, the file path is copied to the clipboard, and a notification confirms it. ⌘F is only intercepted while recording; change it with `"fileHotkey": {"keyCode": 3, "modifiers": ["cmd"]}` in `config.json`.
 
 ### Floating preview panel
 

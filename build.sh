@@ -10,7 +10,18 @@ echo "Installed and signed ~/.local/bin/skrivned"
 # the agent records the new signature.
 PLIST=~/Library/LaunchAgents/com.skrivned.agent.plist
 if [ -f "$PLIST" ]; then
-    launchctl bootout "gui/$(id -u)/com.skrivned.agent" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$PLIST"
+    SERVICE="gui/$(id -u)/com.skrivned.agent"
+    launchctl bootout "$SERVICE" 2>/dev/null || true
+    # bootout returns before the service is torn down; bootstrapping too early
+    # fails with "Bootstrap failed: 5: Input/output error".
+    for _ in $(seq 50); do
+        launchctl print "$SERVICE" >/dev/null 2>&1 || break
+        sleep 0.1
+    done
+    for attempt in 1 2 3; do
+        launchctl bootstrap "gui/$(id -u)" "$PLIST" && break
+        [ "$attempt" = 3 ] && exit 1
+        sleep 1
+    done
     echo "Restarted com.skrivned.agent"
 fi
