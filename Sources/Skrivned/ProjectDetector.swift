@@ -4,8 +4,12 @@ import Foundation
 enum DictationTarget: String, Codable {
     case aiApp = "ai_app"
     case aiCLI = "ai_cli"
+    /// An AI CLI that garbles simulated keystrokes, so the text is pasted.
+    case pasteCLI = "paste_cli"
     case general = "general"
     case file = "file"
+
+    var isAI: Bool { self == .aiApp || self == .aiCLI || self == .pasteCLI }
 }
 
 struct ProjectMapping: Codable {
@@ -38,6 +42,8 @@ struct ProjectDetector {
     ]
 
     private static let aiCLIPatterns = ["claude", "codex"]
+    // iTerm names an agy session like "agy ~/s/skard (agy)".
+    private static let pasteCLIPatterns = ["(agy)"]
 
     static func detectDictationTarget() -> DictationTarget {
         guard let bundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else {
@@ -51,6 +57,9 @@ struct ProjectDetector {
         if terminalBundleIds.contains(bundleId) {
             if let sessionName = queryTerminalSessionName(bundleId: bundleId) {
                 let lower = sessionName.lowercased()
+                if pasteCLIPatterns.contains(where: { lower.contains($0) }) {
+                    return .pasteCLI
+                }
                 if aiCLIPatterns.contains(where: { lower.contains($0) }) {
                     return .aiCLI
                 }

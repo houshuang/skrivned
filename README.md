@@ -154,7 +154,7 @@ skrivned last --raw    # Print last transcript and copy raw (pre-cleaning) versi
 skrivned log           # Open the full transcript log
 ```
 
-All sessions — including abandoned ones — are logged to `~/.config/skrivned/dictation_log.jsonl`. Each entry includes both raw and cleaned text, the detected project, and the dictation target (`ai_app`, `ai_cli`, or `general`).
+All sessions — including abandoned ones — are logged to `~/.config/skrivned/dictation_log.jsonl`. Each entry includes both raw and cleaned text, the detected project, and the dictation target (`ai_app`, `ai_cli`, `paste_cli` for agy, `general`, or `file`).
 
 ## Configuration
 

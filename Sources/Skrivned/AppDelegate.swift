@@ -257,7 +257,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         isCapturing = false
         let toFile = deliverToFile
 
-        let willClean = textCleaner != nil && !toFile && activeTarget != .aiApp && activeTarget != .aiCLI
+        let willClean = textCleaner != nil && !toFile && !activeTarget.isAI
         if willClean {
             floatingIndicator.showProcessing()
             statusBar.state = .cleaning
@@ -302,7 +302,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         let target: DictationTarget
         if toFile {
             target = .file
-        } else if startTarget == .aiApp || startTarget == .aiCLI {
+        } else if startTarget.isAI {
             target = startTarget
         } else {
             target = ProjectDetector.detectDictationTarget()
@@ -310,8 +310,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         DispatchQueue.main.async { self.activeTarget = target }
 
         // Saved files are handed to coding agents, which read raw dictation fine.
-        let skipCleaning = target == .aiApp || target == .aiCLI || target == .file
-        let useShiftReturn = target == .aiApp || target == .aiCLI
+        let skipCleaning = target.isAI || target == .file
+        let useShiftReturn = target.isAI
 
         let finishInsert: (String, String) -> Void = { [weak self] textToInsert, reason in
             guard let self = self else { return }
@@ -336,7 +336,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
                     Notifier.show(title: "Could not save dictation", message: "The text was copied to the clipboard instead")
                 }
             } else {
-                self.inserter.insert(text: textToInsert, useShiftReturn: useShiftReturn)
+                if target == .pasteCLI {
+                    self.inserter.paste(text: textToInsert)
+                } else {
+                    self.inserter.insert(text: textToInsert, useShiftReturn: useShiftReturn)
+                }
             }
             DispatchQueue.main.async {
                 self.floatingIndicator.hide()

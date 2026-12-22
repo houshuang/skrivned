@@ -10,6 +10,40 @@ class TextInserter {
         }
     }
 
+    /// Paste via the clipboard and ⌘V, then put the previous clipboard back.
+    func paste(text: String) {
+        queue.async { [self] in
+            let pasteboard = NSPasteboard.general
+            let saved: [NSPasteboardItem] = DispatchQueue.main.sync {
+                let items = (pasteboard.pasteboardItems ?? []).map { item -> NSPasteboardItem in
+                    let copy = NSPasteboardItem()
+                    for type in item.types {
+                        if let data = item.data(forType: type) { copy.setData(data, forType: type) }
+                    }
+                    return copy
+                }
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+                return items
+            }
+
+            guard let source = CGEventSource(stateID: .hidSystemState),
+                  let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+                  let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { return }
+            keyDown.flags = .maskCommand
+            keyUp.flags = .maskCommand
+            keyDown.post(tap: .cghidEventTap)
+            keyUp.post(tap: .cghidEventTap)
+
+            // The target reads the clipboard asynchronously after ⌘V.
+            usleep(500_000)
+            DispatchQueue.main.sync {
+                pasteboard.clearContents()
+                if !saved.isEmpty { pasteboard.writeObjects(saved) }
+            }
+        }
+    }
+
     private func doInsert(text: String, useShiftReturn: Bool) {
         guard let source = CGEventSource(stateID: .hidSystemState) else { return }
 
