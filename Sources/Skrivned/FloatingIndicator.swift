@@ -17,6 +17,9 @@ class FloatingIndicator {
             if window != nil {
                 panelView?.indicatorColor = color
                 panelView?.setText(final: "", tentative: "")
+                panelView?.statusText = ""
+                panelView?.warningText = ""
+                panelView?.level = 0
                 panelView?.needsDisplay = true
                 return
             }
@@ -70,8 +73,38 @@ class FloatingIndicator {
         }
     }
 
-    func showProcessing() {
+    /// Status line shown when there is no live transcript (local engine).
+    func setStatus(_ text: String) {
         DispatchQueue.main.async { [self] in
+            panelView?.statusText = text
+            panelView?.needsDisplay = true
+        }
+    }
+
+    /// Input level 0…1, drawn as a bar along the bottom of the panel.
+    func updateLevel(_ level: Float) {
+        DispatchQueue.main.async { [self] in
+            guard let view = panelView else { return }
+            // Peak decays slowly so speech reads as a steady bar, not flicker.
+            view.level = max(CGFloat(level), view.level * 0.85)
+            view.needsDisplay = true
+        }
+    }
+
+    /// A problem with the recording; stays visible until the panel closes.
+    func showWarning(_ text: String) {
+        DispatchQueue.main.async { [self] in
+            guard let view = panelView, let win = window else { return }
+            view.warningText = text
+            view.needsDisplay = true
+            if !isCollapsed { resizeToFit(window: win, view: view) }
+        }
+    }
+
+    func showProcessing(_ label: String = "Processing...") {
+        DispatchQueue.main.async { [self] in
+            panelView?.processingLabel = label
+            panelView?.level = 0
             panelView?.showProcessing = true
             panelView?.indicatorColor = .systemYellow
             panelView?.needsDisplay = true
@@ -159,6 +192,10 @@ private class TranscriptionPanelView: NSView {
     var isCollapsed = false
     var onClicked: (() -> Void)?
     var onClose: (() -> Void)?
+    var statusText = ""
+    var warningText = ""
+    var processingLabel = "Processing..."
+    var level: CGFloat = 0
 
     private var finalText = ""
     private var tentativeText = ""
@@ -208,11 +245,9 @@ private class TranscriptionPanelView: NSView {
     }
 
     private func combinedDisplayText() -> String {
-        if showProcessing { return "Processing..." }
-        var text = finalText
-        if !tentativeText.isEmpty {
-            text += tentativeText
-        }
+        var text = showProcessing ? processingLabel : finalText + tentativeText
+        if text.trimmingCharacters(in: .whitespaces).isEmpty { text = statusText }
+        if !warningText.isEmpty { text += "\n⚠ " + warningText }
         return text.trimmingCharacters(in: .whitespaces)
     }
 
@@ -261,6 +296,14 @@ private class TranscriptionPanelView: NSView {
         dotPath.fill()
         ctx.setShadow(offset: .zero, blur: 0, color: nil)
 
+        // Input level along the bottom edge
+        if level > 0.001 {
+            let width = (bounds.width - 24) * min(1, sqrt(level))
+            let bar = NSBezierPath(roundedRect: NSRect(x: 12, y: 4, width: width, height: 3), xRadius: 1.5, yRadius: 1.5)
+            (level > 0.95 ? NSColor.systemRed : NSColor.systemGreen).withAlphaComponent(0.85).setFill()
+            bar.fill()
+        }
+
         // Text
         let displayText = combinedDisplayText()
         guard !displayText.isEmpty else { return }
@@ -272,6 +315,12 @@ private class TranscriptionPanelView: NSView {
         let attributed = NSMutableAttributedString()
         let trimmedFinal = finalText.trimmingCharacters(in: .init(charactersIn: " "))
 
+        if trimmedFinal.isEmpty && tentativeText.isEmpty && !showProcessing && !statusText.isEmpty {
+            attributed.append(NSAttributedString(string: statusText, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.75),
+            ]))
+        }
         if !trimmedFinal.isEmpty {
             attributed.append(NSAttributedString(string: trimmedFinal, attributes: [
                 .font: NSFont.systemFont(ofSize: fontSize),
@@ -285,9 +334,15 @@ private class TranscriptionPanelView: NSView {
             ]))
         }
         if showProcessing {
-            attributed.append(NSAttributedString(string: "Processing...", attributes: [
+            attributed.append(NSAttributedString(string: processingLabel, attributes: [
                 .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
                 .foregroundColor: NSColor.systemYellow.withAlphaComponent(0.9),
+            ]))
+        }
+        if !warningText.isEmpty {
+            attributed.append(NSAttributedString(string: (attributed.length > 0 ? "\n" : "") + "⚠ " + warningText, attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize - 1, weight: .medium),
+                .foregroundColor: NSColor.systemOrange,
             ]))
         }
 

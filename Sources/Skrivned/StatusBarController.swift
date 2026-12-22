@@ -43,7 +43,7 @@ class StatusBarController: NSObject {
         switch state {
         case .idle: stateText = "Ready"
         case .listening: stateText = "Listening..."
-        case .cleaning: stateText = "Cleaning text..."
+        case .cleaning: stateText = "Transcribing / cleaning..."
         case .error: stateText = "Error — check ~/.config/skrivned/skrivned.log"
         case .disabled: stateText = "Disabled (hotkey ignored)"
         }
@@ -64,7 +64,8 @@ class StatusBarController: NSObject {
         hotkeyItem.isEnabled = false
         menu.addItem(hotkeyItem)
 
-        let langItem = NSMenuItem(title: "Languages: \(config.languageHints.joined(separator: ", "))", action: nil, keyEquivalent: "")
+        let engineDesc = config.usesSoniox ? "Soniox (cloud), languages \(config.languageHints.joined(separator: ", "))" : "local (stt: Pianissimo + Nordlyd)"
+        let langItem = NSMenuItem(title: "Transcription: \(engineDesc)", action: nil, keyEquivalent: "")
         langItem.isEnabled = false
         menu.addItem(langItem)
 
@@ -91,6 +92,14 @@ class StatusBarController: NSObject {
         let openLogItem = NSMenuItem(title: "Open Transcript Log", action: #selector(openTranscriptLog), keyEquivalent: "")
         openLogItem.target = self
         menu.addItem(openLogItem)
+
+        let retryItem = NSMenuItem(title: "Transcribe Last Recording Again (copies text)", action: #selector(retranscribeLast), keyEquivalent: "")
+        retryItem.target = self
+        menu.addItem(retryItem)
+
+        let recordingsItem = NSMenuItem(title: "Open Recordings Folder", action: #selector(openRecordings), keyEquivalent: "")
+        recordingsItem.target = self
+        menu.addItem(recordingsItem)
 
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -125,6 +134,16 @@ class StatusBarController: NSObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(entry.cleaned, forType: .string)
         Log.info("Copied last transcript to clipboard")
+    }
+
+    @objc private func retranscribeLast() {
+        guard let delegate = NSApplication.shared.delegate as? AppDelegate else { return }
+        delegate.retranscribeLatest()
+    }
+
+    @objc private func openRecordings() {
+        try? FileManager.default.createDirectory(at: Recordings.directory, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(Recordings.directory)
     }
 
     @objc private func openTranscriptLog() {

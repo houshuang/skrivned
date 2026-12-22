@@ -6,6 +6,7 @@ struct DictationEntry: Codable {
     let cleaned: String
     let project: String?
     let target: String?
+    let audio: String?
 }
 
 enum DictationLog {
@@ -19,7 +20,7 @@ enum DictationLog {
         return f
     }()
 
-    static func record(raw: String, cleaned: String, project: String?, target: DictationTarget? = nil) {
+    static func record(raw: String, cleaned: String, project: String?, target: DictationTarget? = nil, audio: URL? = nil) {
         var entry: [String: Any] = [
             "timestamp": isoFormatter.string(from: Date()),
             "raw": raw,
@@ -30,6 +31,9 @@ enum DictationLog {
         }
         if let target = target {
             entry["target"] = target.rawValue
+        }
+        if let audio = audio {
+            entry["audio"] = audio.path
         }
 
         guard let data = try? JSONSerialization.data(withJSONObject: entry),

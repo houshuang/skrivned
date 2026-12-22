@@ -6,6 +6,13 @@ struct Config: Codable {
     /// Pressed during a dictation to save it to a file instead of typing it.
     /// Only intercepted while dictating. Defaults to ⌘F when absent.
     var fileHotkey: HotkeyConfig?
+    /// "local" (default): record to a WAV file, then transcribe with the
+    /// shared `stt` tool. "soniox": stream to Soniox (the WAV is still kept).
+    var engine: String?
+    /// How many recordings to keep in ~/.config/skrivned/recordings (default 50, minimum 2).
+    var keepRecordings: Int?
+
+    var usesSoniox: Bool { engine?.lowercased() == "soniox" }
 
     static let defaultFileHotkey = HotkeyConfig(keyCode: 3, modifiers: ["cmd"])
 

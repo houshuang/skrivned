@@ -1,17 +1,18 @@
 # Skrivned
 
-Voice-to-text for macOS. Tap a hotkey to start dictating hands-free, tap again to stop. Text is transcribed in real-time, optionally post-processed by an LLM to clean up filler words and grammar, then inserted into the focused app.
+Voice-to-text for macOS. Tap a hotkey to start dictating hands-free, tap again to stop. The audio is recorded to a file, transcribed locally, optionally post-processed by an LLM to clean up filler words and grammar, then inserted into the focused app.
 
-Uses [Soniox](https://soniox.com) streaming speech-to-text with OpenAI `gpt-6-luna` for post-processing (filler word removal, grammar fixes, paragraph formatting, proper noun correction). When dictating into AI tools (Claude Code, Codex, Claude desktop app), post-processing is automatically skipped — these tools handle natural speech well, and skipping saves latency.
+Transcription is local and free by default: the shared [`stt`](../stt) tool (Pianissimo for Norwegian, Nordlyd 1.7B for English, chosen per chunk). [Soniox](https://soniox.com) streaming is still available with `"engine": "soniox"`. OpenAI `gpt-6-luna` does post-processing (filler word removal, grammar fixes, paragraph formatting, proper noun correction). When dictating into AI tools (Claude Code, Codex, Claude desktop app), post-processing is automatically skipped — these tools handle natural speech well, and skipping saves latency.
 
 ## How it works
 
 ```
-Hotkey press → AudioStreamer (AVAudioEngine, 16kHz PCM)
+Hotkey press → AudioRecorder (AVAudioEngine → 16 kHz WAV in ~/.config/skrivned/recordings,
+                    ↓          watchdog for device changes, stalls and silent input)
+             Panel: level bar, elapsed time, input device, warnings
                     ↓
-             SonioxTranscriber (WebSocket streaming STT)
-                    ↓
-             Live preview panel (floating overlay)
+Hotkey again → LocalTranscriber → stt server on 127.0.0.1:8778 (or the stt command)
+               (engine "soniox": SonioxTranscriber streams the same audio instead)
                     ↓
              Detect dictation target (AI app? AI CLI? General?)
                     ↓
@@ -24,9 +25,16 @@ Hotkey press → AudioStreamer (AVAudioEngine, 16kHz PCM)
              Text appears in focused app
 ```
 
-Audio streams to Soniox in real-time over a WebSocket. A floating panel at the bottom of the screen shows the transcription as it happens — confirmed words in white, tentative words in gray. When you stop recording, the app detects whether the focused application is an AI tool (Claude Code, Codex, Claude desktop app). For AI targets, raw transcription is inserted directly — these tools handle natural speech including filler words. For everything else, text is sent through `gpt-6-luna` to remove filler words, fix grammar, add paragraph breaks, and correct proper nouns. The cleaned text is then inserted into the focused app via macOS accessibility APIs (CGEvent keystroke simulation).
+**Recording comes first.** Every dictation is written to a 16 kHz WAV file whose header is updated and synced each second, so even a crash loses at most a second. A watchdog checks the microphone four times a second:
+- **Device change** (AirPods connecting, USB mic, wake from sleep): the engine restarts on the new default input and keeps writing to the same file.
+- **Stall** (no audio for 1 s): the engine restarts.
+- **Silent input** (pure digital silence for 2 s, as from a muted mic or a missing permission): you are warned.
 
-The audio engine is pre-warmed at launch so recording starts with minimal latency when you press the hotkey. Project detection and WebSocket connection happen in the background while audio is already being captured and buffered.
+Each event appears in orange in the panel while you dictate, and a notification after you stop lists the events and any seconds missing. Each recording has a JSON sidecar with device, durations, peak level and events. The last 50 recordings are kept (`keepRecordings`), so a failed or doubtful transcription can be redone: menu → *Transcribe Last Recording Again*, or `skrivned retry`.
+
+When you stop recording, the WAV is transcribed by the local `stt` server (about 1 s for a minute of speech). If the server is not running, the `stt` command runs directly (about 5 s slower). If transcription fails or hears nothing, a notification says so and the audio stays. The app detects whether the focused application is an AI tool (Claude Code, Codex, Claude desktop app). For AI targets, raw transcription is inserted directly — these tools handle natural speech including filler words. For everything else, text is sent through `gpt-6-luna` to remove filler words, fix grammar, add paragraph breaks, and correct proper nouns. The cleaned text is then inserted into the focused app via macOS accessibility APIs (CGEvent keystroke simulation).
+
+The panel dot stays grey until the first audio buffer arrives (about 0.4 s with the built-in mic, longer for Bluetooth), then turns red: start speaking when it is red. Project detection happens in the background while audio is already being recorded.
 
 Both raw and cleaned text are logged to `~/.config/skrivned/dictation_log.jsonl` for later analysis, along with the detected project and dictation target.
 
@@ -80,7 +88,7 @@ OPENAI_API_KEY=your_openai_api_key_here
 EOF
 ```
 
-- `SONIOX_KEY` — required. Get one at [soniox.com](https://soniox.com).
+- `SONIOX_KEY`: only for `"engine": "soniox"`. Get one at [soniox.com](https://soniox.com).
 - `OPENAI_API_KEY` — recommended. Enables LLM post-processing. Get one at [platform.openai.com](https://platform.openai.com/).
 
 ### 3. Grant permissions
@@ -117,10 +125,11 @@ Tap the hotkey (default: Right Option) to start dictating hands-free. Tap again 
 
 While recording, a dark translucent panel appears at the bottom of the screen:
 
-- **White text** — confirmed (final) words from Soniox
-- **Gray text** — tentative words that may still change
-- **Pulsing blue dot** — recording active
-- **"Processing..."** — text is being cleaned by `gpt-6-luna` (dot turns yellow)
+- **Grey dot, "Starting microphone…"**: the input is not delivering audio yet
+- **Red dot, "Recording 0:12 · MacBook Pro Microphone"**: recording; the green bar along the bottom is the input level (red when clipping)
+- **Orange dot and ⚠ line**: something interrupted the recording (device change, stall, silent input), with the time it happened
+- **"Transcribing 0:42…" / "Cleaning…"**: after you stop (dot turns yellow)
+- With `"engine": "soniox"`, live text appears as before: confirmed words in white, tentative in grey
 - **× button** — click to cancel recording or processing (text is logged but not inserted)
 
 ### Menu bar
@@ -152,6 +161,9 @@ If a dictation session fails (e.g. cursor was in a non-editable field), or if th
 skrivned last          # Print last transcript and copy cleaned version to clipboard
 skrivned last --raw    # Print last transcript and copy raw (pre-cleaning) version to clipboard
 skrivned log           # Open the full transcript log
+skrivned recordings    # Recent recordings with duration, peak level, device and any interruptions
+skrivned retry [WAV]   # Transcribe the newest (or a given) recording again; copies the text
+skrivned check-mic 5   # Record 5 s, report first-audio delay, level and events, and transcribe
 ```
 
 All sessions — including abandoned ones — are logged to `~/.config/skrivned/dictation_log.jsonl`. Each entry includes both raw and cleaned text, the detected project, and the dictation target (`ai_app`, `ai_cli`, `paste_cli` for agy, `general`, or `file`).
@@ -174,7 +186,9 @@ Edit `~/.config/skrivned/config.json`:
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `hotkey` | Right Option (61) | Tap-to-toggle dictation key |
-| `languageHints` | `["en"]` | Languages for Soniox recognition (e.g. `["en", "no"]`) |
+| `engine` | `"local"` | `"local"` (stt) or `"soniox"` (streaming; needs `SONIOX_KEY`) |
+| `keepRecordings` | `50` | How many recordings to keep in `recordings/` (minimum 2) |
+| `languageHints` | `["en"]` | Languages for Soniox recognition (Soniox only; stt detects the language per chunk) |
 
 ### Vocabulary
 
@@ -285,7 +299,8 @@ The detected target is logged in `dictation_log.jsonl` so you can verify the beh
 | `~/.config/skrivned/vocabulary.json` | Global and project-specific vocabulary |
 | `~/.config/skrivned/projects.json` | Project path detection mappings |
 | `~/.config/skrivned/skrivned.log` | Runtime log (truncated on each launch) |
-| `~/.config/skrivned/dictation_log.jsonl` | Raw and cleaned text pairs for analysis |
+| `~/.config/skrivned/dictation_log.jsonl` | Raw and cleaned text pairs for analysis, with the recording's path |
+| `~/.config/skrivned/recordings/` | The last recordings (WAV + JSON sidecar with device, duration, events) |
 | `~/.config/skrivned/disabled` | Marker file — when present, the hotkey is ignored |
 
 ## Auto-start on login
@@ -350,7 +365,8 @@ launchctl kickstart -k gui/$(id -u)/com.skrivned.agent
 | `Vocabulary.swift` | Global + project-specific vocabulary management |
 | `ProjectDetector.swift` | iTerm2 working directory detection + AI target detection (bundle ID, job name) |
 | `HotkeyManager.swift` | Global hotkey capture via CGEventTap |
-| `AudioStreamer.swift` | Microphone capture via AVAudioEngine (16kHz mono PCM, pre-warmed, debounced auto-reset on sleep/wake and device changes) |
+| `AudioRecorder.swift` | Microphone capture to a crash-safe 16 kHz WAV, with restart on device change, stall and wake, silent-input detection, level, and the recordings folder |
+| `LocalTranscriber.swift` | Client for the `stt` server, with fallback to the `stt` command |
 | `SonioxTranscriber.swift` | WebSocket client for Soniox streaming STT |
 | `TextInserter.swift` | Text insertion via CGEvent keystroke simulation |
 | `TextCleaner.swift` | OpenAI `gpt-6-luna` (Responses API) for filler removal, grammar, paragraph formatting, proper nouns |

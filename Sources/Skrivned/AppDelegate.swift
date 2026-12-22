@@ -3,8 +3,9 @@ import AppKit
 class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     var statusBar: StatusBarController!
     var hotkeyManager: HotkeyManager?
-    var audioStreamer: AudioStreamer!
-    var transcriber: SonioxTranscriber!
+    var recorder: AudioRecorder!
+    /// Only set when config.engine is "soniox".
+    var transcriber: SonioxTranscriber?
     var inserter: TextInserter!
     var textCleaner: TextCleaner?
     var config: Config!
@@ -26,13 +27,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     /// is only intercepted while you are actually speaking.
     private var isCapturing = false
     private var deliverToFile = false
+    private var recordingStarted = Date()
+    private var recordingDevice = ""
+    private var hasAudio = false
+    private var elapsedTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("App launching")
         statusBar = StatusBarController()
         floatingIndicator = FloatingIndicator()
         floatingIndicator.onClose = { [weak self] in self?.abandonSession() }
-        audioStreamer = AudioStreamer()
+        recorder = AudioRecorder()
+        recorder.onLevel = { [weak self] level in self?.floatingIndicator.updateLevel(level) }
+        recorder.onFirstAudio = { [weak self] in self?.audioArrived() }
+        recorder.onEvent = { [weak self] event in self?.recordingProblem(event) }
         inserter = TextInserter()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -43,23 +51,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     private func setup() {
         config = Config.load()
         vocabulary = VocabularyData.load()
-        Log.info("Config loaded: languages=\(config.languageHints)")
+        Log.info("Config loaded: engine=\(config.usesSoniox ? "soniox" : "local"), languages=\(config.languageHints)")
         Log.info("Vocabulary loaded: \(vocabulary.global.count) global terms, \(vocabulary.projects.count) projects")
 
-        guard let apiKey = Config.loadApiKey() else {
-            Log.error("No Soniox API key found at \(Config.envFile.path)")
-            DispatchQueue.main.async {
-                self.statusBar.state = .error
-            }
+        guard configureEngine() else {
+            DispatchQueue.main.async { self.statusBar.state = .error }
             return
-        }
-        Log.info("API key loaded (\(apiKey.prefix(8))...)")
-
-        transcriber = SonioxTranscriber(apiKey: apiKey, languageHints: config.languageHints)
-        transcriber.delegate = self
-
-        audioStreamer.onAudioData = { [weak self] data in
-            self?.transcriber.sendAudio(data)
         }
 
         if let openAIKey = Config.loadOpenAIKey() {
@@ -70,7 +67,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         }
 
         Permissions.ensureMicrophone()
-        audioStreamer.prepare()
 
         if !AXIsProcessTrusted() {
             Log.info("Accessibility: not granted, waiting...")
@@ -90,6 +86,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     }
 
     private func startListening() {
+        Recordings.prune(keep: config.keepRecordings ?? 50)
         let manager = HotkeyManager()
         manager.addBinding(
             keyCode: config.hotkey.keyCode,
@@ -146,18 +143,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         config = Config.load()
         vocabulary = VocabularyData.load()
         ProjectDetector.reloadMappings()
-        guard let apiKey = Config.loadApiKey() else {
-            Log.error("No Soniox API key")
-            return
-        }
 
-        finishSession()
+        if isDictating { finishSession() }
         hotkeyManager?.stop()
 
-        transcriber = SonioxTranscriber(apiKey: apiKey, languageHints: config.languageHints)
-        transcriber.delegate = self
-        audioStreamer.onAudioData = { [weak self] data in
-            self?.transcriber.sendAudio(data)
+        guard configureEngine() else {
+            statusBar.state = .error
+            return
         }
 
         if let openAIKey = Config.loadOpenAIKey() {
@@ -166,6 +158,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
 
         startListening()
         Log.info("Config reloaded")
+    }
+
+    /// Soniox needs its key and a socket; the local engine only needs `stt`.
+    private func configureEngine() -> Bool {
+        transcriber?.disconnect()
+        transcriber = nil
+        recorder.onAudioData = nil
+        if config.usesSoniox {
+            guard let apiKey = Config.loadApiKey() else {
+                Log.error("No Soniox API key found at \(Config.envFile.path)")
+                return false
+            }
+            Log.info("API key loaded (\(apiKey.prefix(8))...)")
+            let soniox = SonioxTranscriber(apiKey: apiKey, languageHints: config.languageHints)
+            soniox.delegate = self
+            transcriber = soniox
+            recorder.onAudioData = { [weak soniox] data in soniox?.sendAudio(data) }
+        } else {
+            let up = LocalTranscriber.serverIsUp()
+            Log.info("Local transcription: stt server \(up ? "running" : "NOT running — will run \(LocalTranscriber.sttCommand) per dictation (slower)")")
+        }
+        return true
     }
 
     // MARK: - Hotkey toggle (tap to start, tap to stop)
@@ -204,14 +218,19 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
 
     private func startSession() {
         // Start audio FIRST — every millisecond of delay loses speech
+        let url = Recordings.newURL()
         do {
-            try audioStreamer.start()
-            Log.info("Audio streaming started")
+            try recorder.start(to: url)
         } catch {
             Log.error("Audio error: \(error.localizedDescription)")
+            isDictating = false
             statusBar.state = .error
+            Notifier.show(title: "Skrivned could not start recording", message: error.localizedDescription)
             return
         }
+        recordingStarted = Date()
+        recordingDevice = AudioRecorder.defaultInputName()
+        hasAudio = false
 
         sessionGeneration += 1
         let generation = sessionGeneration
@@ -221,7 +240,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         isCapturing = true
         deliverToFile = false
         statusBar.state = .listening
-        floatingIndicator.show(color: .systemBlue)
+        // Grey until the first audio buffer arrives: only then is it recording.
+        floatingIndicator.show(color: .systemGray)
+        floatingIndicator.setStatus("Starting microphone… (\(recordingDevice))")
+        elapsedTimer?.invalidate()
+        elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.updateRecordingStatus()
+        }
 
         // Project + target detection + WS connect run after audio is already capturing
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -230,6 +255,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             let target = ProjectDetector.detectDictationTarget()
             let project = ProjectDetector.detectProject()
             let terms = self.vocabulary.sonioxTerms(project: project)
+            guard self.config.usesSoniox else {
+                DispatchQueue.main.async {
+                    guard generation == self.sessionGeneration else { return }
+                    self.activeTarget = target
+                    self.activeProject = project
+                    Log.info("Session START (local, project=\(project ?? "-"), target=\(target.rawValue))")
+                }
+                return
+            }
 
             DispatchQueue.main.async {
                 guard generation == self.sessionGeneration else {
@@ -245,7 +279,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
                 }
                 Log.info("Dictation target: \(target.rawValue)")
                 Log.info("Session START (\(terms.count) terms)")
-                self.transcriber.connect(terms: terms)
+                self.transcriber?.connect(terms: terms)
             }
         }
     }
@@ -253,9 +287,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     private func finishSession() {
         Log.info("Session STOP — accumulated \(textAccumulator.count) chars")
         sessionGeneration += 1
-        audioStreamer.stop()
+        stopElapsedTimer()
+        let recording = recorder.stop()
         isCapturing = false
         let toFile = deliverToFile
+        Recordings.prune(keep: config.keepRecordings ?? 50)
+
+        guard let transcriber = transcriber else {
+            finishLocal(recording: recording, toFile: toFile)
+            return
+        }
 
         let willClean = textCleaner != nil && !toFile && !activeTarget.isAI
         if willClean {
@@ -268,7 +309,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
             // final-token deltas the transcriber has already dispatched there.
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                self.transcriber.disconnect()
+                transcriber.disconnect()
 
                 let rawText = self.textAccumulator
                 self.textAccumulator = ""
@@ -276,8 +317,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
 
                 guard !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     Log.info("Nothing to insert")
-                    self.floatingIndicator.hide()
-                    self.statusBar.state = .idle
+                    self.idleUnlessRecording()
                     return
                 }
 
@@ -286,7 +326,137 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
                 let startTarget = self.activeTarget
 
                 DispatchQueue.global(qos: .userInitiated).async {
-                    self.deliver(rawText: rawText, project: project, allTerms: allTerms, startTarget: startTarget, toFile: toFile)
+                    self.deliver(rawText: rawText, project: project, allTerms: allTerms, startTarget: startTarget,
+                                 toFile: toFile, audio: recording?.url)
+                }
+            }
+        }
+        if let recording = recording { reportProblems(recording) }
+    }
+
+    /// Local engine: the WAV is complete on disk; transcribe it with `stt`.
+    private func finishLocal(recording: RecordingInfo?, toFile: Bool) {
+        guard let recording = recording else {
+            isDictating = false
+            floatingIndicator.hide()
+            statusBar.state = .idle
+            return
+        }
+        // The audio is safely on disk: free the hotkey so a new recording can
+        // start while this one is transcribed.
+        isDictating = false
+        floatingIndicator.showProcessing("Transcribing \(formatDuration(recording.audioSeconds))…")
+        statusBar.state = .cleaning
+        let project = activeProject
+        let startTarget = activeTarget
+        let terms = vocabulary.sonioxTerms(project: project)
+        let allTerms = vocabulary.allTerms(project: project)
+        reportProblems(recording)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = LocalTranscriber.transcribe(recording.url, vocabulary: terms, audioSeconds: recording.audioSeconds)
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let error):
+                    Log.error("Transcription failed for \(recording.url.lastPathComponent): \(error.localizedDescription)")
+                    DictationLog.record(raw: "", cleaned: "(transcription failed: \(error.localizedDescription))",
+                                        project: project, target: startTarget, audio: recording.url)
+                    Notifier.show(title: "Transcription failed — the audio is kept",
+                                  message: "\(error.localizedDescription). Menu → Transcribe Last Recording Again.")
+                    self.idleUnlessRecording()
+                case .success(let transcript) where transcript.noSpeech || transcript.text.isEmpty:
+                    Log.info("No speech in \(recording.url.lastPathComponent) (\(formatDuration(recording.audioSeconds)), peak \(recording.peakLevel))")
+                    DictationLog.record(raw: "", cleaned: "(no speech)", project: project, target: startTarget, audio: recording.url)
+                    if recording.audioSeconds > 1.5 {
+                        Notifier.show(title: "No speech heard",
+                                      message: String(format: "%@ recorded, peak level %.2f. Audio kept: %@",
+                                                      formatDuration(recording.audioSeconds), recording.peakLevel,
+                                                      recording.url.lastPathComponent))
+                    }
+                    self.idleUnlessRecording()
+                case .success(let transcript):
+                    Log.info(String(format: "Transcribed %@ in %.1fs (%@, %@)", formatDuration(recording.audioSeconds),
+                                    transcript.elapsed, transcript.language ?? "?",
+                                    Set(transcript.engines).sorted().joined(separator: "+")))
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        self.deliver(rawText: transcript.text, project: project, allTerms: allTerms,
+                                     startTarget: startTarget, toFile: toFile, audio: recording.url)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A finished dictation must not close the panel of one that has started since.
+    private func idleUnlessRecording() {
+        guard !recorder.isRecording else { return }
+        floatingIndicator.hide()
+        statusBar.state = .idle
+    }
+
+    // MARK: - Recording feedback
+
+    private func audioArrived() {
+        hasAudio = true
+        floatingIndicator.changeColor(deliverToFile ? .systemPurple : .systemRed)
+        updateRecordingStatus()
+    }
+
+    private func updateRecordingStatus() {
+        guard recorder.isRecording else { return }
+        let elapsed = Date().timeIntervalSince(recordingStarted)
+        if hasAudio {
+            floatingIndicator.setStatus("Recording \(formatDuration(elapsed)) · \(recordingDevice)")
+        } else {
+            floatingIndicator.setStatus("Starting microphone… \(formatDuration(elapsed)) (\(recordingDevice))")
+        }
+    }
+
+    private func stopElapsedTimer() {
+        elapsedTimer?.invalidate()
+        elapsedTimer = nil
+    }
+
+    private func recordingProblem(_ event: RecordingEvent) {
+        Log.error("Recording problem at \(event.at)s: \(event.kind) — \(event.detail)")
+        if event.kind == "restarted" {
+            recordingDevice = AudioRecorder.defaultInputName()
+        }
+        floatingIndicator.showWarning("\(formatDuration(event.at)): \(event.detail)")
+        floatingIndicator.changeColor(.systemOrange)
+    }
+
+    /// A notification after the fact, so an interruption is never missed.
+    private func reportProblems(_ recording: RecordingInfo) {
+        guard !recording.events.isEmpty || recording.lostSeconds > 1 else { return }
+        let summary = recording.events.map { "\(formatDuration($0.at)) \($0.detail)" }.joined(separator: "; ")
+        let lost = recording.lostSeconds > 1 ? String(format: " About %.1f s of audio is missing.", recording.lostSeconds) : ""
+        Notifier.show(title: "The recording was interrupted", message: summary + lost)
+    }
+
+    /// Transcribe the newest recording again and put the text on the clipboard.
+    func retranscribeLatest() {
+        guard let wav = Recordings.all().first else {
+            Notifier.show(title: "No recordings", message: Recordings.directory.path)
+            return
+        }
+        let info = Recordings.info(for: wav)
+        let project = activeProject
+        Notifier.show(title: "Transcribing \(wav.lastPathComponent)…", message: info.map { formatDuration($0.audioSeconds) } ?? "")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = LocalTranscriber.transcribe(wav, vocabulary: self.vocabulary.sonioxTerms(project: project),
+                                                     audioSeconds: info?.audioSeconds ?? 600)
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let t) where !t.text.isEmpty:
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(t.text, forType: .string)
+                    DictationLog.record(raw: t.text, cleaned: t.text, project: project, target: nil, audio: wav)
+                    Notifier.show(title: "Transcript copied", message: String(t.text.prefix(120)))
+                case .success:
+                    Notifier.show(title: "No speech heard", message: wav.lastPathComponent)
+                case .failure(let error):
+                    Notifier.show(title: "Transcription failed", message: error.localizedDescription)
                 }
             }
         }
@@ -294,7 +464,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
 
     /// Re-detect, clean and type out the finished dictation. Runs off the main
     /// thread — target detection can take seconds.
-    private func deliver(rawText: String, project: String?, allTerms: [String], startTarget: DictationTarget, toFile: Bool) {
+    private func deliver(rawText: String, project: String?, allTerms: [String], startTarget: DictationTarget, toFile: Bool, audio: URL?) {
         // Re-detect at insert time: the start-of-session title check can miss
         // (a command was running, focus hadn't settled), which leaves long
         // dictations with Soniox segment newlines submitting mid-stream. Trust
@@ -316,13 +486,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         let finishInsert: (String, String) -> Void = { [weak self] textToInsert, reason in
             guard let self = self else { return }
             if self.insertionCancelled {
+                DictationLog.record(raw: rawText, cleaned: "(abandoned)", project: project, target: target, audio: audio)
                 DispatchQueue.main.async {
-                    self.floatingIndicator.hide()
-                    self.statusBar.state = .idle
+                    self.idleUnlessRecording()
                 }
                 return
             }
-            DictationLog.record(raw: rawText, cleaned: textToInsert, project: project, target: target)
+            DictationLog.record(raw: rawText, cleaned: textToInsert, project: project, target: target, audio: audio)
             if toFile {
                 if let url = DictationFile.save(textToInsert) {
                     Log.info("Saved dictation to \(url.path), path copied")
@@ -343,13 +513,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
                 }
             }
             DispatchQueue.main.async {
-                self.floatingIndicator.hide()
-                self.statusBar.state = .idle
+                self.idleUnlessRecording()
                 Log.info("\(reason), idle")
             }
         }
 
         if let cleaner = textCleaner, !skipCleaning {
+            if !recorder.isRecording { floatingIndicator.showProcessing("Cleaning…") }
             cleaner.clean(text: rawText, vocabulary: allTerms) { cleaned in
                 finishInsert(cleaned, "Cleaned text inserted")
             }
@@ -362,7 +532,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     func abandonSession() {
         Log.info("Session ABANDONED — accumulated \(textAccumulator.count) chars")
         sessionGeneration += 1
-        audioStreamer.stop()
+        stopElapsedTimer()
+        if let recording = recorder.stop() {
+            Log.info("Abandoned recording kept: \(recording.url.path)")
+        }
         transcriber?.disconnect()
 
         let rawText = textAccumulator
@@ -394,4 +567,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     func transcriber(_ transcriber: SonioxTranscriber, didChangeState connected: Bool) {
         Log.info("Transcriber connected=\(connected)")
     }
+}
+
+func formatDuration(_ seconds: Double) -> String {
+    let s = Int(seconds.rounded(.down))
+    return String(format: "%d:%02d", s / 60, s % 60)
 }
