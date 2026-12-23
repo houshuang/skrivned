@@ -34,7 +34,7 @@ Each event appears in orange in the panel while you dictate, and a notification 
 
 Once a dictation passes about 30 s, the local `stt` server transcribes it in chunks while you talk, so only the last chunk is left when you stop. The wait is then about 1–3 s however long you spoke. Shorter dictations are transcribed whole when you stop. If the server is not running, the `stt` command runs directly (about 5 s slower). If transcription fails or hears nothing, a notification says so and the audio stays. The app detects whether the focused application is an AI tool (Claude Code, Codex, Claude desktop app). For AI targets, raw transcription is inserted directly — these tools handle natural speech including filler words. For everything else, text is sent through `gpt-6-luna` to remove filler words, fix grammar, add paragraph breaks, and correct proper nouns. The cleaned text is then inserted into the focused app via macOS accessibility APIs (CGEvent keystroke simulation).
 
-The panel dot stays grey until the first audio buffer arrives (about 0.4 s with the built-in mic, longer for Bluetooth), then turns red: start speaking when it is red. Project detection happens in the background while audio is already being recorded.
+The panel appears as soon as you press the hotkey. Its dot stays grey until the first audio buffer arrives (about 0.4 s with the built-in mic, longer for Bluetooth), then turns red: start speaking when it is red. Project detection happens in the background while audio is already being recorded.
 
 Both raw and cleaned text are logged to `~/.config/skrivned/dictation_log.jsonl` for later analysis, along with the detected project and dictation target.
 
@@ -125,7 +125,7 @@ Tap the hotkey (default: Right Option) to start dictating hands-free. Tap again 
 
 While recording, a dark translucent panel appears at the bottom of the screen:
 
-- **Grey dot, "Starting microphone…"**: the input is not delivering audio yet
+- **Grey dot, "Not recording yet — starting microphone…"**: the input is not delivering audio yet, so nothing you say is recorded
 - **Red dot, "Recording 0:12 · MacBook Pro Microphone"**: recording; the green bar along the bottom is the input level (red when clipping)
 - **Orange dot and ⚠ line**: something interrupted the recording (device change, stall, silent input), with the time it happened
 - **"Transcribing 0:42…" / "Cleaning…"**: after you stop (dot turns yellow)
@@ -169,6 +169,7 @@ skrivned check-mic 5   # Record 5 s, report first-audio delay, level and events,
 All sessions — including abandoned ones — are logged to `~/.config/skrivned/dictation_log.jsonl`. Each entry includes both raw and cleaned text, the detected project, and the dictation target (`ai_app`, `ai_cli`, `paste_cli` for agy, `general`, or `file`).
 
 Local dictations also carry a `timing` object, in seconds:
+- `start`: from the hotkey to the first audio; speech in that gap is lost
 - `audio`: length of the recording
 - `stt`: time inside `stt` after the stop
 - `transcribe`: from the stop tap to the transcript, including closing the file and the round trip

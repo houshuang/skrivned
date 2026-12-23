@@ -11,6 +11,8 @@ struct DictationEntry: Codable {
 
 /// Where the time went between the stop tap and the text being inserted.
 struct DictationTiming {
+    /// Hotkey to first audio.
+    let startDelay: Double?
     let stoppedAt: Date
     let audioSeconds: Double
     /// Stop tap to transcript, including closing the file and the round trip.
@@ -49,13 +51,15 @@ enum DictationLog {
         }
         if let timing = timing {
             let rounded = { (s: Double) in NSDecimalNumber(string: String(format: "%.2f", s)) }
-            entry["timing"] = [
+            var fields: [String: Any] = [
                 "audio": rounded(timing.audioSeconds),
                 "stt": rounded(timing.sttSeconds),
                 "transcribe": rounded(timing.transcribeSeconds),
                 "total": rounded(Date().timeIntervalSince(timing.stoppedAt)),
                 "earlyChunks": timing.earlyChunks,
             ]
+            if let delay = timing.startDelay { fields["start"] = rounded(delay) }
+            entry["timing"] = fields
         }
 
         guard let data = try? JSONSerialization.data(withJSONObject: entry),

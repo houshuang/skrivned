@@ -17,6 +17,8 @@ struct RecordingInfo: Codable {
     var device: String
     var audioSeconds: Double
     var wallSeconds: Double
+    /// Start request to first audio; anything said before that is not recorded.
+    var startDelay: Double?
     var peakLevel: Float
     var events: [RecordingEvent]
 
@@ -76,6 +78,7 @@ class AudioRecorder {
 
         startDate = Date()
         let device = AudioRecorder.defaultInputName()
+        let deviceSeconds = Date().timeIntervalSince(startDate)
         io.sync {
             file = handle
             dataBytes = 0
@@ -96,7 +99,9 @@ class AudioRecorder {
             _ = finishFile()
             throw error
         }
-        Log.info("Recording to \(url.lastPathComponent) from \(device)")
+        Log.info(String(format: "Recording to %@ from %@ (microphone opened in %.2fs: device lookup %.2fs, engine %.2fs)",
+                        url.lastPathComponent, device, Date().timeIntervalSince(startDate), deviceSeconds,
+                        Date().timeIntervalSince(startDate) - deviceSeconds))
 
         monitor = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.check() }
     }
@@ -211,8 +216,14 @@ class AudioRecorder {
         }
         onAudioData?(pcm)
 
+        let arrived = Date()
         io.async { [weak self] in
             guard let self = self, let file = self.file else { return }
+            if self.info?.startDelay == nil {
+                let delay = arrived.timeIntervalSince(self.startDate)
+                self.info?.startDelay = delay
+                Log.info(String(format: "First audio %.2fs after the start request", delay))
+            }
             file.write(pcm)
             self.dataBytes += UInt32(pcm.count)
             if peak > (self.info?.peakLevel ?? 0) { self.info?.peakLevel = peak }

@@ -12,8 +12,20 @@ class FloatingIndicator {
     private let panelBottomPadding: CGFloat = 80
     private let collapsedSize: CGFloat = 28
 
+    /// Runs at once when already on the main thread, so that calls keep their
+    /// order and take effect before any blocking work that follows them.
+    private func onMain(_ body: @escaping () -> Void) {
+        if Thread.isMainThread { body() } else { DispatchQueue.main.async(execute: body) }
+    }
+
+    /// Put pending changes on screen now instead of at the next run loop turn.
+    func flush() {
+        window?.displayIfNeeded()
+        CATransaction.flush()
+    }
+
     func show(color: NSColor = .systemRed) {
-        DispatchQueue.main.async { [self] in
+        onMain { [self] in
             if window != nil {
                 panelView?.indicatorColor = color
                 panelView?.setText(final: "", tentative: "")
@@ -64,7 +76,7 @@ class FloatingIndicator {
     }
 
     func updateText(final finalText: String, tentative: String) {
-        DispatchQueue.main.async { [self] in
+        onMain { [self] in
             guard let view = panelView, let win = window else { return }
             view.setText(final: finalText, tentative: tentative)
             if !isCollapsed {
@@ -75,7 +87,7 @@ class FloatingIndicator {
 
     /// Status line shown when there is no live transcript (local engine).
     func setStatus(_ text: String) {
-        DispatchQueue.main.async { [self] in
+        onMain { [self] in
             panelView?.statusText = text
             panelView?.needsDisplay = true
         }
@@ -83,7 +95,7 @@ class FloatingIndicator {
 
     /// Input level 0…1, drawn as a bar along the bottom of the panel.
     func updateLevel(_ level: Float) {
-        DispatchQueue.main.async { [self] in
+        onMain { [self] in
             guard let view = panelView else { return }
             // Peak decays slowly so speech reads as a steady bar, not flicker.
             view.level = max(CGFloat(level), view.level * 0.85)
@@ -93,7 +105,7 @@ class FloatingIndicator {
 
     /// A problem with the recording; stays visible until the panel closes.
     func showWarning(_ text: String) {
-        DispatchQueue.main.async { [self] in
+        onMain { [self] in
             guard let view = panelView, let win = window else { return }
             view.warningText = text
             view.needsDisplay = true
@@ -102,7 +114,7 @@ class FloatingIndicator {
     }
 
     func showProcessing(_ label: String = "Processing...") {
-        DispatchQueue.main.async { [self] in
+        onMain { [self] in
             panelView?.processingLabel = label
             panelView?.level = 0
             panelView?.showProcessing = true
@@ -112,14 +124,14 @@ class FloatingIndicator {
     }
 
     func changeColor(_ color: NSColor) {
-        DispatchQueue.main.async { [self] in
+        onMain { [self] in
             panelView?.indicatorColor = color
             panelView?.needsDisplay = true
         }
     }
 
     func hide() {
-        DispatchQueue.main.async { [self] in
+        onMain { [self] in
             pulseTimer?.invalidate()
             pulseTimer = nil
             window?.close()

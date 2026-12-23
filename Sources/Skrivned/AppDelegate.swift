@@ -218,13 +218,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     }
 
     private func startSession() {
-        // Start audio FIRST — every millisecond of delay loses speech
+        // Opening the microphone blocks this thread, for seconds on a busy
+        // machine. Show that it is not recording yet before starting.
+        // Grey until the first audio buffer arrives: only then is it recording.
+        floatingIndicator.show(color: .systemGray)
+        floatingIndicator.setStatus("Not recording yet — starting microphone…")
+        floatingIndicator.flush()
+
+        // Everything else waits until audio runs: delay here loses speech.
         let url = Recordings.newURL()
         do {
             try recorder.start(to: url)
         } catch {
             Log.error("Audio error: \(error.localizedDescription)")
             isDictating = false
+            floatingIndicator.hide()
             statusBar.state = .error
             Notifier.show(title: "Skrivned could not start recording", message: error.localizedDescription)
             return
@@ -241,9 +249,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         isCapturing = true
         deliverToFile = false
         statusBar.state = .listening
-        // Grey until the first audio buffer arrives: only then is it recording.
-        floatingIndicator.show(color: .systemGray)
-        floatingIndicator.setStatus("Starting microphone… (\(recordingDevice))")
+        updateRecordingStatus()
         elapsedTimer?.invalidate()
         elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.updateRecordingStatus()
@@ -398,7 +404,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
                     }
                     self.idleUnlessRecording()
                 case .success(let transcript):
-                    let timing = DictationTiming(stoppedAt: stoppedAt, audioSeconds: recording.audioSeconds,
+                    let timing = DictationTiming(startDelay: recording.startDelay, stoppedAt: stoppedAt, audioSeconds: recording.audioSeconds,
                                                  transcribeSeconds: Date().timeIntervalSince(stoppedAt),
                                                  sttSeconds: transcript.elapsed, earlyChunks: transcript.earlyChunks)
                     Log.info(String(format: "Transcribed %@ %.1fs after stop (stt %.1fs, %d of %d chunks early, %@, %@)",
@@ -435,7 +441,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         if hasAudio {
             floatingIndicator.setStatus("Recording \(formatDuration(elapsed)) · \(recordingDevice)")
         } else {
-            floatingIndicator.setStatus("Starting microphone… \(formatDuration(elapsed)) (\(recordingDevice))")
+            floatingIndicator.setStatus("Not recording yet — starting microphone… \(formatDuration(elapsed)) (\(recordingDevice))")
         }
     }
 
