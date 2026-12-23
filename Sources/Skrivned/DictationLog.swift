@@ -9,6 +9,17 @@ struct DictationEntry: Codable {
     let audio: String?
 }
 
+/// Where the time went between the stop tap and the text being inserted.
+struct DictationTiming {
+    let stoppedAt: Date
+    let audioSeconds: Double
+    /// Stop tap to transcript, including closing the file and the round trip.
+    let transcribeSeconds: Double
+    /// The part of that spent inside `stt`.
+    let sttSeconds: Double
+    let earlyChunks: Int
+}
+
 enum DictationLog {
     private static let logFile: URL = {
         Config.configDir.appendingPathComponent("dictation_log.jsonl")
@@ -20,7 +31,8 @@ enum DictationLog {
         return f
     }()
 
-    static func record(raw: String, cleaned: String, project: String?, target: DictationTarget? = nil, audio: URL? = nil) {
+    static func record(raw: String, cleaned: String, project: String?, target: DictationTarget? = nil, audio: URL? = nil,
+                       timing: DictationTiming? = nil) {
         var entry: [String: Any] = [
             "timestamp": isoFormatter.string(from: Date()),
             "raw": raw,
@@ -34,6 +46,16 @@ enum DictationLog {
         }
         if let audio = audio {
             entry["audio"] = audio.path
+        }
+        if let timing = timing {
+            let rounded = { (s: Double) in NSDecimalNumber(string: String(format: "%.2f", s)) }
+            entry["timing"] = [
+                "audio": rounded(timing.audioSeconds),
+                "stt": rounded(timing.sttSeconds),
+                "transcribe": rounded(timing.transcribeSeconds),
+                "total": rounded(Date().timeIntervalSince(timing.stoppedAt)),
+                "earlyChunks": timing.earlyChunks,
+            ]
         }
 
         guard let data = try? JSONSerialization.data(withJSONObject: entry),

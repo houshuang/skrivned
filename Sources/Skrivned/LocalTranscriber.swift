@@ -6,6 +6,8 @@ struct LocalTranscript {
     let noSpeech: Bool
     let elapsed: Double
     let engines: [String]
+    /// Chunks that were transcribed while the recording was still running.
+    let earlyChunks: Int
 }
 
 /// Transcribes a recorded WAV with the shared `stt` tool (~/src/stt): first
@@ -43,8 +45,19 @@ enum LocalTranscriber {
         return viaCommand(wav, vocabulary: vocabulary)
     }
 
-    /// nil when the server cannot be reached at all (so the command is tried).
-    private static func viaServer(body: [String: Any], timeout: Double) -> Result<LocalTranscript, Error>? {
+    /// Ask the server to transcribe the finished part of a WAV that is still
+    /// being written; `transcribe` on the same file then only has the end left.
+    /// `completion` gets false when there is no point in asking again.
+    static func advance(_ wav: URL, vocabulary: [String], completion: @escaping (Bool) -> Void) {
+        let body: [String: Any] = ["path": wav.path, "language": "auto", "vocabulary": vocabulary, "partial": true]
+        guard let req = request(body: body, timeout: 60) else { return completion(false) }
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            completion(obj?["live"] as? Bool ?? false)
+        }.resume()
+    }
+
+    private static func request(body: [String: Any], timeout: Double) -> URLRequest? {
         guard let url = URL(string: "http://127.0.0.1:\(port)/transcribe"),
               let payload = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var req = URLRequest(url: url)
@@ -52,6 +65,12 @@ enum LocalTranscriber {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = payload
         req.timeoutInterval = timeout
+        return req
+    }
+
+    /// nil when the server cannot be reached at all (so the command is tried).
+    private static func viaServer(body: [String: Any], timeout: Double) -> Result<LocalTranscript, Error>? {
+        guard let req = request(body: body, timeout: timeout) else { return nil }
 
         let sem = DispatchSemaphore(value: 0)
         var outcome: Result<LocalTranscript, Error>?
@@ -112,7 +131,8 @@ enum LocalTranscriber {
             language: obj["language"] as? String,
             noSpeech: obj["no_speech"] as? Bool ?? false,
             elapsed: obj["elapsed"] as? Double ?? 0,
-            engines: chunks.compactMap { $0["engine"] as? String }))
+            engines: chunks.compactMap { $0["engine"] as? String },
+            earlyChunks: obj["early_chunks"] as? Int ?? 0))
     }
 
     private static func err(_ message: String) -> NSError {

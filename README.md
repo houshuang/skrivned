@@ -32,7 +32,7 @@ Hotkey again → LocalTranscriber → stt server on 127.0.0.1:8778 (or the stt c
 
 Each event appears in orange in the panel while you dictate, and a notification after you stop lists the events and any seconds missing. Each recording has a JSON sidecar with device, durations, peak level and events. The last 50 recordings are kept (`keepRecordings`), so a failed or doubtful transcription can be redone: menu → *Transcribe Last Recording Again*, or `skrivned retry`.
 
-When you stop recording, the WAV is transcribed by the local `stt` server (about 1 s for a minute of speech). If the server is not running, the `stt` command runs directly (about 5 s slower). If transcription fails or hears nothing, a notification says so and the audio stays. The app detects whether the focused application is an AI tool (Claude Code, Codex, Claude desktop app). For AI targets, raw transcription is inserted directly — these tools handle natural speech including filler words. For everything else, text is sent through `gpt-6-luna` to remove filler words, fix grammar, add paragraph breaks, and correct proper nouns. The cleaned text is then inserted into the focused app via macOS accessibility APIs (CGEvent keystroke simulation).
+Once a dictation passes about 30 s, the local `stt` server transcribes it in chunks while you talk, so only the last chunk is left when you stop. The wait is then about 1–3 s however long you spoke. Shorter dictations are transcribed whole when you stop. If the server is not running, the `stt` command runs directly (about 5 s slower). If transcription fails or hears nothing, a notification says so and the audio stays. The app detects whether the focused application is an AI tool (Claude Code, Codex, Claude desktop app). For AI targets, raw transcription is inserted directly — these tools handle natural speech including filler words. For everything else, text is sent through `gpt-6-luna` to remove filler words, fix grammar, add paragraph breaks, and correct proper nouns. The cleaned text is then inserted into the focused app via macOS accessibility APIs (CGEvent keystroke simulation).
 
 The panel dot stays grey until the first audio buffer arrives (about 0.4 s with the built-in mic, longer for Bluetooth), then turns red: start speaking when it is red. Project detection happens in the background while audio is already being recorded.
 
@@ -167,6 +167,13 @@ skrivned check-mic 5   # Record 5 s, report first-audio delay, level and events,
 ```
 
 All sessions — including abandoned ones — are logged to `~/.config/skrivned/dictation_log.jsonl`. Each entry includes both raw and cleaned text, the detected project, and the dictation target (`ai_app`, `ai_cli`, `paste_cli` for agy, `general`, or `file`).
+
+Local dictations also carry a `timing` object, in seconds:
+- `audio`: length of the recording
+- `stt`: time inside `stt` after the stop
+- `transcribe`: from the stop tap to the transcript, including closing the file and the round trip
+- `total`: from the stop tap until the text is ready to insert, including target detection and cleaning
+- `earlyChunks`: number of chunks that were already done when you stopped
 
 ## Configuration
 

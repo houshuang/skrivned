@@ -31,6 +31,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     private var recordingDevice = ""
     private var hasAudio = false
     private var elapsedTimer: Timer?
+    private var liveTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("App launching")
@@ -261,6 +262,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
                     self.activeTarget = target
                     self.activeProject = project
                     Log.info("Session START (local, project=\(project ?? "-"), target=\(target.rawValue))")
+                    self.startLiveTranscription(of: url, terms: terms)
                 }
                 return
             }
@@ -285,6 +287,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     }
 
     private func finishSession() {
+        let stoppedAt = Date()
         Log.info("Session STOP — accumulated \(textAccumulator.count) chars")
         sessionGeneration += 1
         stopElapsedTimer()
@@ -294,7 +297,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         Recordings.prune(keep: config.keepRecordings ?? 50)
 
         guard let transcriber = transcriber else {
-            finishLocal(recording: recording, toFile: toFile)
+            finishLocal(recording: recording, toFile: toFile, stoppedAt: stoppedAt)
             return
         }
 
@@ -334,8 +337,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
         if let recording = recording { reportProblems(recording) }
     }
 
+    /// Have `stt` transcribe a long dictation while it is being spoken, so that
+    /// only the last chunk is left when recording stops.
+    private func startLiveTranscription(of wav: URL, terms: [String]) {
+        var inFlight = false
+        liveTimer?.invalidate()
+        liveTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+            // stt has nothing to cut before 31 s.
+            guard let self = self, !inFlight, Date().timeIntervalSince(self.recordingStarted) > 31 else { return }
+            inFlight = true
+            LocalTranscriber.advance(wav, vocabulary: terms) { goOn in
+                DispatchQueue.main.async {
+                    inFlight = false
+                    guard !goOn, timer.isValid else { return }
+                    Log.info("Transcribing while recording is unavailable; the whole recording waits for the stop")
+                    timer.invalidate()
+                }
+            }
+        }
+    }
+
     /// Local engine: the WAV is complete on disk; transcribe it with `stt`.
-    private func finishLocal(recording: RecordingInfo?, toFile: Bool) {
+    private func finishLocal(recording: RecordingInfo?, toFile: Bool, stoppedAt: Date) {
         guard let recording = recording else {
             isDictating = false
             floatingIndicator.hide()
@@ -375,12 +398,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
                     }
                     self.idleUnlessRecording()
                 case .success(let transcript):
-                    Log.info(String(format: "Transcribed %@ in %.1fs (%@, %@)", formatDuration(recording.audioSeconds),
-                                    transcript.elapsed, transcript.language ?? "?",
+                    let timing = DictationTiming(stoppedAt: stoppedAt, audioSeconds: recording.audioSeconds,
+                                                 transcribeSeconds: Date().timeIntervalSince(stoppedAt),
+                                                 sttSeconds: transcript.elapsed, earlyChunks: transcript.earlyChunks)
+                    Log.info(String(format: "Transcribed %@ %.1fs after stop (stt %.1fs, %d of %d chunks early, %@, %@)",
+                                    formatDuration(recording.audioSeconds), timing.transcribeSeconds,
+                                    transcript.elapsed, transcript.earlyChunks, transcript.engines.count, transcript.language ?? "?",
                                     Set(transcript.engines).sorted().joined(separator: "+")))
                     DispatchQueue.global(qos: .userInitiated).async {
                         self.deliver(rawText: transcript.text, project: project, allTerms: allTerms,
-                                     startTarget: startTarget, toFile: toFile, audio: recording.url)
+                                     startTarget: startTarget, toFile: toFile, audio: recording.url, timing: timing)
                     }
                 }
             }
@@ -415,6 +442,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
     private func stopElapsedTimer() {
         elapsedTimer?.invalidate()
         elapsedTimer = nil
+        liveTimer?.invalidate()
+        liveTimer = nil
     }
 
     private func recordingProblem(_ event: RecordingEvent) {
@@ -464,7 +493,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
 
     /// Re-detect, clean and type out the finished dictation. Runs off the main
     /// thread — target detection can take seconds.
-    private func deliver(rawText: String, project: String?, allTerms: [String], startTarget: DictationTarget, toFile: Bool, audio: URL?) {
+    private func deliver(rawText: String, project: String?, allTerms: [String], startTarget: DictationTarget, toFile: Bool, audio: URL?,
+                         timing: DictationTiming? = nil) {
         // Re-detect at insert time: the start-of-session title check can miss
         // (a command was running, focus hadn't settled), which leaves long
         // dictations with Soniox segment newlines submitting mid-stream. Trust
@@ -492,7 +522,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, SonioxTranscriberDelegate {
                 }
                 return
             }
-            DictationLog.record(raw: rawText, cleaned: textToInsert, project: project, target: target, audio: audio)
+            DictationLog.record(raw: rawText, cleaned: textToInsert, project: project, target: target, audio: audio, timing: timing)
             if toFile {
                 if let url = DictationFile.save(textToInsert) {
                     Log.info("Saved dictation to \(url.path), path copied")
