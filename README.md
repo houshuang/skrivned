@@ -387,4 +387,4 @@ launchctl kickstart -k gui/$(id -u)/com.skrivned.agent
 
 ## License
 
-MIT
+[MIT](LICENSE)
